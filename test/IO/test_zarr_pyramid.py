@@ -69,7 +69,9 @@ def _expected_level(data, stride, downsample):
     out = np.full((-(-nx // stride), -(-ny // stride)), np.nan)
     for i in range(out.shape[0]):
         for j in range(out.shape[1]):
-            block = data[i * stride : (i + 1) * stride, j * stride : (j + 1) * stride]
+            x0, y0 = i * stride, j * stride
+            x1, y1 = x0 + stride, y0 + stride
+            block = data[x0:x1, y0:y1]
             if np.isfinite(block).any():
                 out[i, j] = np.nanmean(block)
     return out
@@ -179,10 +181,11 @@ def test_metadata(write):
     # RFC-9: metadata first, root first, uncompressed entries, comment
     with zipfile.ZipFile(fn) as zf:
         names = zf.namelist()
-        assert names[: nb_levels + 1] == ["zarr.json"] + [
+        nb_metadata = nb_levels + 1
+        assert names[:nb_metadata] == ["zarr.json"] + [
             f"{level}/zarr.json" for level in range(nb_levels)
         ]
-        assert all("/c/" in name for name in names[nb_levels + 1 :])
+        assert all("/c/" in name for name in names[nb_metadata:])
         assert all(info.compress_type == zipfile.ZIP_STORED for info in zf.infolist())
         assert json.loads(zf.comment) == {
             "ome": {
