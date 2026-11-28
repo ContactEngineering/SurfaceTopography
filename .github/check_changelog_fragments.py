@@ -43,8 +43,15 @@ import re
 import subprocess
 import sys
 import textwrap
-import tomllib
 from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10; tomllib is 3.11+
+    try:
+        import tomli as tomllib
+    except ModuleNotFoundError:
+        sys.exit("check_changelog_fragments.py needs Python 3.11+, or tomli on 3.10")
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -107,12 +114,18 @@ def _naming_rule() -> str:
 
 
 def is_fragment_path(rel: str) -> bool:
-    """Whether a path is where a fragment goes, valid or not: in a section
-    folder and not scaffolding. Used to count a PR's fragments; problems()
-    then says what is wrong with an invalid one."""
-    if rel in SCAFFOLDING or not rel.endswith(".md"):
-        return False
-    return any(rel.rpartition("/")[0] == _folder(s) for s in SECTIONS)
+    """Whether a path is a fragment's: in a section folder, not scaffolding,
+    and named like a fragment of a known type. Used to count the fragments a
+    PR adds or deletes, so that neither adding nor deleting another file
+    (a misplaced README, say) counts; problems() reports misnamed files."""
+    parent, _, name = rel.rpartition("/")
+    match = NAME.match(name)
+    return (
+        rel not in SCAFFOLDING
+        and parent in {_folder(s) for s in SECTIONS}
+        and match is not None
+        and match["type"] in TYPES
+    )
 
 
 def rendered(prefix: str, text: str) -> list[str]:
@@ -214,7 +227,7 @@ def check_pr(base: str, head: str, no_changelog: bool) -> int:
         deleted = [
             p for p in changed(base, head, "D", DIRECTORY) if is_fragment_path(p)
         ]
-        edits_changelog = bool(changed(base, head, "AMDR", CHANGELOG))
+        edits_changelog = bool(changed(base, head, "AMDRT", CHANGELOG))
         if edits_changelog and deleted:
             print(f"A release: {CHANGELOG} is built from the fragments it deletes.")
         elif edits_changelog:
@@ -236,7 +249,8 @@ def check_pr(base: str, head: str, no_changelog: bool) -> int:
             print("Fragment(s): " + ", ".join(added))
     # Always, label or not, and only what this PR adds or changes, so a PR is
     # never failed for someone else's fragment.
-    touched = changed(base, head, "AMR", DIRECTORY)
+    # T: a type change, e.g. a fragment replaced by a symlink.
+    touched = changed(base, head, "AMRT", DIRECTORY)
     return check(touched) or status
 
 
