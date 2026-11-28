@@ -38,6 +38,7 @@ Usage:
       or changes are always checked
 """
 
+import os
 import re
 import subprocess
 import sys
@@ -80,13 +81,17 @@ SCAFFOLDING = {f"{DIRECTORY}/README.md", f"{DIRECTORY}/template.md.j2"} | {
 
 _STEM = r"(?:\d+|\+[^.\s/]+)" if NAMED_AFTER_PR else r"[^.\s/]+"
 NAME = re.compile(rf"^{_STEM}\.(?P<type>[a-z]+)(?:\.\d+)?\.md$")
+# Any Markdown list marker, or a type prefix.
 PREFIX = re.compile(
-    r"^(-\s|\*\s|(" + "|".join(sorted(set(TYPES.values()))) + r"):)", re.IGNORECASE
+    r"^([-*+]\s|\d+[.)]\s|(" + "|".join(sorted(set(TYPES.values()))) + r"):)",
+    re.IGNORECASE,
 )
 TRAILING_REFERENCE = re.compile(r"\(#\d+(?:,\s*#\d+)*\)$")
 REFERENCE = re.compile(
-    r"(?<![\w&])#\d+\b|\bgh-\d+\b|github\.com/.+/(pull|issues)/"
-    + "".join(rf"|\b{key}-\d+\b" for key in TICKET_KEYS)
+    r"(?<![\w&])#\d+\b|\bgh-\d+\b|github\.com/\S+/(pull|issues|commit)/"
+    r"|\b(?:PR|pull request|issue)s?\s+#?\d+\b"
+    + "".join(rf"|\b{key}-\d+\b" for key in TICKET_KEYS),
+    re.IGNORECASE,
 )
 ENV_VAR = re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b")
 
@@ -137,6 +142,9 @@ def problems(rel: str) -> list[str]:
         return [f"{rel}: {_naming_rule()}"]
     prefix = f"- {TYPES[match['type']]}: "
 
+    # A symlink would be checked as whatever it points to, e.g. the README.
+    if (ROOT / rel).is_symlink():
+        return [f"{rel}: a fragment is a file of its own, not a symlink"]
     raw = (ROOT / rel).read_text(encoding="utf-8").strip()
     if not raw:
         return [f"{rel}: is empty"]
@@ -238,7 +246,11 @@ def main(argv: list[str]) -> int:
             sys.exit(__doc__)
         return check_pr(argv[1], argv[2], no_changelog=len(argv) == 4)
     if argv:
-        paths = [Path(a).resolve().relative_to(ROOT).as_posix() for a in argv]
+        # Not resolve(): that follows symlinks, and a fragment symlinked to the
+        # README would pass as the README.
+        paths = [
+            Path(os.path.relpath(os.path.abspath(a), ROOT)).as_posix() for a in argv
+        ]
     else:
         paths = sorted(
             p.relative_to(ROOT).as_posix()
