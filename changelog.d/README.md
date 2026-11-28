@@ -13,8 +13,8 @@ One file per change, directly in this folder:
 changelog.d/<name>.<type>.md
 ```
 
-- **`<name>`** is anything unique without spaces; your branch name, with `/`
-  replaced by `-`, is the easiest. A second change of the same type on the
+- **`<name>`** is anything unique without dots, slashes or spaces; your branch
+  name, with `/` and `.` replaced by `-`, is the easiest. A second change of the same type on the
   branch is `<name>.<type>.1.md`.
 - **`<type>`** is the bullet's prefix, in lowercase: `api` (interface change),
   `enh` (new feature), `bug` (fix), `perf` (speed or memory), `sec` (security),

@@ -158,6 +158,7 @@ showcontent = true
 # The style .github/check_changelog_fragments.py checks fragments against;
 # see changelog.d/README.md. `wrap` must match the template.
 wrap = 92
+max-lines = 2
 max-chars = 200
 forbid = ["env", "references"]
 

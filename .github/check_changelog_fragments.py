@@ -87,7 +87,7 @@ SCAFFOLDING = {f"{DIRECTORY}/README.md", f"{DIRECTORY}/template.md.j2"} | {
 }
 
 _STEM = r"(?:\d+|\+[^.\s/]+)" if NAMED_AFTER_PR else r"[^.\s/]+"
-NAME = re.compile(rf"^{_STEM}\.(?P<type>[a-z]+)(?:\.\d+)?\.md$")
+NAME = re.compile(rf"^(?P<stem>{_STEM})\.(?P<type>[a-z]+)(?:\.\d+)?\.md$")
 # Any Markdown list marker, or a type prefix.
 PREFIX = re.compile(
     r"^([-*+]\s|\d+[.)]\s|(" + "|".join(sorted(set(TYPES.values()))) + r"):)",
@@ -173,15 +173,22 @@ def problems(rel: str) -> list[str]:
     text = " ".join(line.strip() for line in raw.splitlines() if line.strip())
     if WRAP is None and "\n" in raw:
         found.append(f"{rel}: write the bullet on one line; it is not wrapped")
-    lines = rendered(prefix, text)
+    # What the template appends after the text, e.g. " (#1447)" for a fragment
+    # named after its PR; it counts towards the length limits. The other
+    # checks look at the fragment's own text.
+    suffix = f" (#{match['stem']})" if match["stem"].isdigit() else ""
+    lines = rendered(prefix, text + suffix)
     if MAX_LINES is not None and len(lines) > MAX_LINES:
         found.append(
             f"{rel}: {len(lines)} lines once rendered at {WRAP} columns; "
             f"keep it to {MAX_LINES}"
         )
-    if MAX_CHARS is not None and len(prefix) + len(text) > MAX_CHARS:
+    length = len(prefix) + len(text) + len(suffix)
+    if MAX_CHARS is not None and length > MAX_CHARS:
         found.append(
-            f"{rel}: {len(prefix) + len(text)} characters with '{prefix}'; "
+            f"{rel}: {length} characters with '{prefix}'"
+            + (f" and '{suffix.strip()}'" if suffix else "")
+            + "; "
             f"keep it to about {MAX_CHARS}"
         )
     if text.endswith("."):
