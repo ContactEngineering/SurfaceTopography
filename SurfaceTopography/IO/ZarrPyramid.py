@@ -43,7 +43,6 @@ import tempfile
 import zipfile
 
 import numpy as np
-from matplotlib import colormaps
 
 from ..HeightContainer import UniformTopographyInterface
 from ..Support.UnitConversion import mangle_length_unit_ascii
@@ -153,7 +152,6 @@ def write_zarr_pyramid(
     downsample="mean",
     compression_level=6,
     colorbar_title=None,
-    cmap=None,
     detrend_mode=None,
 ):
     """
@@ -170,8 +168,8 @@ def write_zarr_pyramid(
     with gzip and grouped into shards of up to `shard_tiles` x `shard_tiles`
     chunks. The root group carries OME-Zarr 0.5 multiscales metadata with
     the pixel size of each level, and an attribute `zoomdata` with the data
-    range, the unit, the color bar title and color map, the detrend mode
-    and the downsampling method.
+    range, the unit, the color bar title, the detrend mode and the
+    downsampling method.
 
     Values are stored as `v = (h - add_offset) / scale_factor` in
     [-0.5, 0.5], with `add_offset = (max + min) / 2` and
@@ -204,9 +202,6 @@ def write_zarr_pyramid(
         gzip compression level of the chunks. (Default: 6)
     colorbar_title : str, optional
         Title of the color bar suggested to viewers. (Default: None)
-    cmap : str or colormap, optional
-        Color map suggested to viewers. (Default: None, i.e. matplotlib's
-        default color map)
     detrend_mode : str, optional
         How the data was detrended, e.g. 'height' or 'curvature'.
         (Default: None)
@@ -269,7 +264,6 @@ def write_zarr_pyramid(
         "version": ZOOMDATA_VERSION,
         "unit": unit,
         "colorbarRange": {"minimum": mn, "maximum": mx},
-        "colormap": colormaps.get_cmap(cmap).name,
         "downsample": downsample,
     }
     if colorbar_title is not None:
@@ -322,7 +316,6 @@ def write_topography_zarr_pyramid(
     shard_tiles=16,
     downsample="mean",
     compression_level=6,
-    cmap=None,
 ):
     """
     Write topography as a zoomable pyramid into a single file, a zipped
@@ -348,8 +341,6 @@ def write_topography_zarr_pyramid(
         (Default: 'mean')
     compression_level : int, optional
         gzip compression level of the chunks. (Default: 6)
-    cmap : str or colormap, optional
-        Color map suggested to viewers. (Default: None)
     """
     t, unit, detrend_mode = _export_unit_and_detrend(self)
     write_zarr_pyramid(
@@ -362,7 +353,6 @@ def write_topography_zarr_pyramid(
         downsample=downsample,
         compression_level=compression_level,
         colorbar_title=f"Height ({unit})",
-        cmap=cmap,
         detrend_mode=detrend_mode,
     )
 

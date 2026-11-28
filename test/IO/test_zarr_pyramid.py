@@ -126,7 +126,6 @@ def test_metadata(write):
         tile_size=16,
         shard_tiles=2,
         colorbar_title="Height (µm)",
-        cmap="inferno",
         detrend_mode="curvature",
     )
 
@@ -160,7 +159,6 @@ def test_metadata(write):
         "version": 1,
         "unit": "um",
         "colorbarRange": {"minimum": data.min(), "maximum": data.max()},
-        "colormap": "inferno",
         "downsample": "mean",
         "colorbarTitle": "Height (µm)",
         "detrend": "curvature",

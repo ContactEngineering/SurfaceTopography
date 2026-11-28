@@ -250,7 +250,7 @@ Uniform topographies and line scans have methods that write them to a file:
 | `to_gwy(fobj, name="Topography")` | Gwyddion | two-dimensional maps; converted to m; undefined data as mask |
 | `to_matrix(fname)` | plain text | heights, physical sizes and unit |
 | `to_dzi(name, root_directory=".", tile_size=256, overlap=1, format="jpg", meta_format="xml", cmap=None, **kwargs)` | Deep Zoom Image | image pyramid for web viewers |
-| `to_zarr_pyramid(fobj, tile_size=256, shard_tiles=16, downsample="mean", compression_level=6, cmap=None)` | zipped OME-Zarr (`.ozx`) | height pyramid for web viewers in a single file; requires the `zarr` extra |
+| `to_zarr_pyramid(fobj, tile_size=256, shard_tiles=16, downsample="mean", compression_level=6)` | zipped OME-Zarr (`.ozx`) | height pyramid for web viewers in a single file; requires the `zarr` extra |
 
 NPY files are written with `SurfaceTopography.IO.NPY.save_npy(fn, topography)`,
 which writes in parallel for domain-decomposed topographies.
