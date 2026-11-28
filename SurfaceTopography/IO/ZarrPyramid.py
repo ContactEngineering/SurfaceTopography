@@ -288,13 +288,11 @@ def write_zarr_pyramid(
             ]
         datasets += [{"path": str(level), "coordinateTransformations": transformations}]
 
-    zoomdata = {
-        "version": ZOOMDATA_VERSION,
-        "colorbarRange": {"minimum": mn, "maximum": mx},
-        "downsample": downsample,
-    }
+    zoomdata = {"version": ZOOMDATA_VERSION}
     if unit is not None:
         zoomdata["unit"] = unit
+    zoomdata["colorbarRange"] = {"minimum": mn, "maximum": mx}
+    zoomdata["downsample"] = downsample
     if colorbar_title is not None:
         zoomdata["colorbarTitle"] = colorbar_title
     if detrend_mode is not None:
