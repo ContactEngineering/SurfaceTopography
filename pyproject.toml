@@ -154,6 +154,13 @@ directory = "ci"
 name = "CI"
 showcontent = true
 
+[tool.changelog-fragments]
+# The style .github/check_changelog_fragments.py checks fragments against;
+# see changelog.d/README.md. `wrap` must match the template.
+wrap = 92
+max-chars = 200
+forbid = ["env", "references"]
+
 [tool.black]
 line-length = 88
 target-version = ["py310", "py311", "py312", "py313", "py314"]

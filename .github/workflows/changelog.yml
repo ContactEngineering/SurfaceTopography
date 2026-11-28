@@ -1,16 +1,20 @@
 name: Changelog
 
 # Changelog entries live in changelog.d/ as one file per change until a release
-# folds them into CHANGELOG.md (see changelog.d/README.md). Editing
-# CHANGELOG.md in every PR made any two open PRs conflict there.
+# turns them into CHANGELOG.md with towncrier (see changelog.d/README.md).
+# Editing CHANGELOG.md in every PR made any two open PRs conflict there.
 #
-# A PR into main must add a fragment and must not edit CHANGELOG.md, unless it
-# is a release: one that edits CHANGELOG.md and deletes fragments, which is
-# what `towncrier build` does. The `no-changelog` label lifts both rules (for a
-# PR with nothing a user would notice, or one that corrects an old entry), but
-# never the validation of the fragments a PR adds or changes.
+# A PR must add a fragment and must not edit CHANGELOG.md, unless it is a
+# release: one that edits CHANGELOG.md and deletes fragments, which is what
+# `towncrier build` does. The `no-changelog` label lifts both rules (for a PR
+# with nothing anyone would notice, or one that corrects an old entry), but
+# never the check of the fragments a PR adds or changes. The rules live in
+# .github/check_changelog_fragments.py, the repository's style in
+# pyproject.toml.
 #
-# A separate workflow so that adding or removing the label re-runs only this.
+# This file and the script are the same in every repository that keeps its
+# changelog this way. A separate workflow, so that adding or removing the
+# label re-runs only this.
 
 on:
   pull_request:
@@ -26,8 +30,9 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # A PR event checks out the merge of the PR into main, whose first parent
-      # is main's tip, so HEAD^1..HEAD is exactly what the PR changes.
+      # A PR event checks out the merge of the PR into its base, whose first
+      # parent is the base's tip, so HEAD^1..HEAD is exactly what the PR
+      # changes.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 2
@@ -37,40 +42,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      # Fragments are <name>.<type>.md directly in changelog.d/; the
-      # glob leaves out the folder's README.md (one dot) and template, so
-      # adding one doesn't count as a fragment and deleting one doesn't make a
-      # PR a release. -z and arrays keep any file name in one piece.
-      - name: Require a fragment and no direct CHANGELOG.md edit
-        if: ${{ !contains(github.event.pull_request.labels.*.name, 'no-changelog') }}
-        run: |
-          fragments=(":(glob)changelog.d/*.*.md")
-          mapfile -d '' added < <(git diff -z --name-only --diff-filter=A HEAD^1 HEAD -- "${fragments[@]}")
-          mapfile -d '' deleted < <(git diff -z --name-only --diff-filter=D HEAD^1 HEAD -- "${fragments[@]}")
-          changelog=$(git diff --name-only HEAD^1 HEAD -- CHANGELOG.md)
-          if [ -n "$changelog" ] && [ "${#deleted[@]}" -gt 0 ]; then
-            echo "A release: CHANGELOG.md is built from the fragments it deletes."
-            exit 0
-          fi
-          if [ -n "$changelog" ]; then
-            echo "::error::Don't edit CHANGELOG.md directly; add a fragment in changelog.d/ (see changelog.d/README.md). It is added to CHANGELOG.md at the next release."
-            exit 1
-          fi
-          if [ "${#added[@]}" -eq 0 ]; then
-            echo "::error::Add a changelog fragment in changelog.d/ (see changelog.d/README.md), or label the PR no-changelog."
-            exit 1
-          fi
-          printf 'Fragment: %s\n' "${added[@]}"
-
-      # Always runs, label or not, and only on the files this PR adds or
-      # changes under changelog.d/, so a PR is never failed for someone else's
-      # fragment. The checker skips the folder's own docs and scaffolding by
-      # path and rejects anything else that isn't a valid fragment.
-      - name: Validate the fragments this PR touches
-        run: |
-          mapfile -d '' changed < <(git diff -z --name-only --diff-filter=AMR HEAD^1 HEAD -- changelog.d)
-          if [ "${#changed[@]}" -eq 0 ]; then
-            echo "No fragments changed."
-            exit 0
-          fi
-          python .github/scripts/check_changelog_fragments.py "${changed[@]}"
+      - name: Check the changelog fragments
+        env:
+          NO_CHANGELOG: ${{ contains(github.event.pull_request.labels.*.name, 'no-changelog') && '--no-changelog' || '' }}
+        run: python .github/check_changelog_fragments.py --pr HEAD^1 HEAD $NO_CHANGELOG

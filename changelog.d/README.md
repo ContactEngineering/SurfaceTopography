@@ -39,7 +39,7 @@ marked (checked).
 - Name only public API (functions, classes, arguments), and only where needed,
   e.g. for an `API:` change; no internal names or source files, no environment
   variables (checked).
-- No commit, PR, issue or Jira references (checked).
+- No commit, PR or issue references (checked).
 - No trailing period (checked).
 - Small related fixes may share one bullet.
 
@@ -50,7 +50,7 @@ to an old entry) takes the `no-changelog` label instead.
 
 ```sh
 uvx towncrier build --draft --version 1.28.1
-python .github/scripts/check_changelog_fragments.py
+python .github/check_changelog_fragments.py
 ```
 
 The first prints the section the fragments would make, without changing anything.
@@ -77,4 +77,8 @@ deletes fragments, passes. The `no-changelog` label lifts both rules, but the
 fragments a PR adds or changes are always checked against the style.
 
 The layout is set in `[tool.towncrier]` in `pyproject.toml`, the heading and
-bullets in [template.md.j2](template.md.j2).
+bullets in [template.md.j2](template.md.j2), and the style the check enforces in
+`[tool.changelog-fragments]`. The check itself,
+`.github/check_changelog_fragments.py`, and the workflow that runs it,
+`.github/workflows/changelog.yml`, are the same in every repository that keeps
+its changelog this way; change them in all of them together.
