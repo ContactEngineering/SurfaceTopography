@@ -59,6 +59,8 @@ _DATE_TIME = (1980, 1, 1, 0, 0, 0)
 
 # Units of OME-Zarr axes are UDUNITS-2 names
 _OME_LENGTH_UNITS = {
+    "Gm": "gigameter",
+    "Mm": "megameter",
     "km": "kilometer",
     "m": "meter",
     "mm": "millimeter",
@@ -195,9 +197,11 @@ def write_zarr_pyramid(
     [-0.5, 0.5], with `add_offset = (max + min) / 2` and
     `scale_factor = max - min`, which spends the float32 mantissa on the
     range of the data. `scale_factor`, `add_offset` and `units` are CF
-    attributes of every array. Undefined points (masked entries or NaN) are
-    NaN, the fill value of the arrays; chunks and shards without defined
-    points are not stored.
+    attributes of every array. Undefined points (masked entries, NaN or
+    infinite values) are NaN, the fill value of the arrays; chunks and
+    shards without defined points are not stored.
+
+    Without a unit, the data is written as is and the file records no unit.
 
     Parameters
     ----------
@@ -207,8 +211,9 @@ def write_zarr_pyramid(
         File to write to.
     physical_sizes : tuple of floats
         Linear physical sizes of the two-dimensional array.
-    unit : str
-        Length unit of physical sizes and of the data.
+    unit : str or None
+        Length unit of physical sizes and of the data, or None if the data
+        is not calibrated.
     tile_size : int, optional
         Size of the chunks, i.e. the tiles of a viewer. (Default: 256)
     shard_tiles : int, optional
@@ -241,8 +246,10 @@ def write_zarr_pyramid(
     if np.ndim(data) != 2:
         raise ValueError("Data must be two-dimensional.")
 
-    # Undefined points are carried through as NaN
+    # Undefined points are carried through as NaN; infinite values are
+    # undefined too, as they would make the data range infinite
     data = np.ma.filled(np.ma.asarray(data, dtype=float), np.nan)
+    data = np.where(np.isfinite(data), data, np.nan)
     if not np.isfinite(data).any():
         raise ValueError("Data has no defined points.")
 
@@ -253,9 +260,10 @@ def write_zarr_pyramid(
     height_offset = (mx + mn) / 2
     data = (data - height_offset) / height_scale
 
-    unit = mangle_length_unit_ascii(unit)
+    unit = None if unit is None else mangle_length_unit_ascii(unit)
     nx, ny = data.shape
-    sx, sy = physical_sizes
+    # Plain floats, as NumPy scalars cannot be written to JSON
+    sx, sy = (float(s) for s in physical_sizes)
     dx, dy = sx / nx, sy / ny
 
     shapes = _level_shapes(data.shape, tile_size)
@@ -282,10 +290,11 @@ def write_zarr_pyramid(
 
     zoomdata = {
         "version": ZOOMDATA_VERSION,
-        "unit": unit,
         "colorbarRange": {"minimum": mn, "maximum": mx},
         "downsample": downsample,
     }
+    if unit is not None:
+        zoomdata["unit"] = unit
     if colorbar_title is not None:
         zoomdata["colorbarTitle"] = colorbar_title
     if detrend_mode is not None:
@@ -300,8 +309,9 @@ def write_zarr_pyramid(
     array_attributes = {
         "scale_factor": height_scale,
         "add_offset": height_offset,
-        "units": unit,
     }
+    if unit is not None:
+        array_attributes["units"] = unit
 
     with tempfile.TemporaryDirectory() as directory:
         root = zarr.create_group(
@@ -342,9 +352,9 @@ def write_topography_zarr_pyramid(
     OME-Zarr (customarily with the suffix `.ozx`), see
     :func:`write_zarr_pyramid`.
 
-    The heights are converted to a unit suited to their range. If the
-    pipeline of the topography contains a detrending step, its
-    `detrend_mode` is recorded.
+    The heights are converted to a unit suited to their range; a topography
+    without a unit is written as is. If the pipeline of the topography
+    contains a detrending step, its `detrend_mode` is recorded.
 
     Parameters
     ----------
@@ -372,7 +382,7 @@ def write_topography_zarr_pyramid(
         shard_tiles=shard_tiles,
         downsample=downsample,
         compression_level=compression_level,
-        colorbar_title=f"Height ({unit})",
+        colorbar_title="Height" if unit is None else f"Height ({unit})",
         detrend_mode=detrend_mode,
     )
 

@@ -347,14 +347,17 @@ def write_dzi(
 def _export_unit_and_detrend(topography):
     """
     Topography converted to a unit suited to its heights, that unit, and the
-    detrend mode of the last detrending step in its pipeline (or None)
+    detrend mode of the last detrending step in its pipeline (or None). A
+    topography without a unit is returned as is, with unit None.
     """
-    unit = suggest_length_unit_for_data("linear", topography.heights(), topography.unit)
     # The last detrending step in the pipeline determines the exported data
     detrend_mode = None
     for stage in topography.pipeline():
         if isinstance(stage, DetrendedUniformTopography):
             detrend_mode = stage.detrend_mode
+    if topography.unit is None:
+        return topography, None, detrend_mode
+    unit = suggest_length_unit_for_data("linear", topography.heights(), topography.unit)
     return topography.to_unit(unit), unit, detrend_mode
 
 

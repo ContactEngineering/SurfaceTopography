@@ -236,6 +236,69 @@ def test_flat_data(write):
     np.testing.assert_array_equal(array[...], 0)
 
 
+@pytest.mark.parametrize(
+    "unit,ome_unit", [("Gm", "gigameter"), ("Mm", "megameter"), ("Å", "angstrom")]
+)
+def test_axis_units(write, unit, ome_unit):
+    _, root = write(np.zeros((4, 4)), unit=unit, tile_size=4)
+    (multiscale,) = root.attrs["ome"]["multiscales"]
+    assert [axis["unit"] for axis in multiscale["axes"]] == [ome_unit, ome_unit]
+
+
+def test_infinite_values_are_undefined(write):
+    data = np.array([[1.0, 2.0], [3.0, np.inf], [-np.inf, 4.0]])
+    original = data.copy()
+    _, root = write(data, tile_size=4)
+    array = root["0"]
+    assert array.attrs["scale_factor"] == 3.0
+    assert array.attrs["add_offset"] == 2.5
+    assert root.attrs["zoomdata"]["colorbarRange"] == {"minimum": 1.0, "maximum": 4.0}
+    heights = _heights(array)
+    np.testing.assert_array_equal(np.isnan(heights), ~np.isfinite(data.T))
+    np.testing.assert_allclose(heights[np.isfinite(data.T)], [1.0, 3.0, 2.0, 4.0])
+    # The data passed in is not modified
+    np.testing.assert_array_equal(data, original)
+
+
+def test_numpy_physical_sizes(write):
+    sizes = (np.float32(2.0), np.float32(1.0))
+    _, root = write(np.zeros((4, 2)), physical_sizes=sizes, tile_size=4)
+    (dataset,) = root.attrs["ome"]["multiscales"][0]["datasets"]
+    assert dataset["coordinateTransformations"][0]["scale"] == [0.5, 0.5]
+
+
+def test_no_unit(write):
+    data = np.random.default_rng(6).standard_normal((20, 10))
+    _, root = write(data, unit=None, tile_size=8)
+    assert "unit" not in root.attrs["zoomdata"]
+    (multiscale,) = root.attrs["ome"]["multiscales"]
+    assert all("unit" not in axis for axis in multiscale["axes"])
+    array = root["0"]
+    assert "units" not in array.attrs
+    np.testing.assert_allclose(_heights(array), data.T, atol=1e-6 * np.ptp(data))
+
+
+def test_topography_without_unit(tmp_path):
+    t = fourier_synthesis((40, 30), (4.0, 3.0), 0.8, rms_slope=0.1)
+    assert t.unit is None
+    fn = tmp_path / "topography.ozx"
+    t.to_zarr_pyramid(fn, tile_size=16)
+    with zarr.storage.ZipStore(fn, mode="r") as store:
+        root = zarr.open_group(store, mode="r")
+        zoomdata = root.attrs["zoomdata"]
+        assert "unit" not in zoomdata
+        assert zoomdata["colorbarTitle"] == "Height"
+        (multiscale,) = root.attrs["ome"]["multiscales"]
+        np.testing.assert_allclose(
+            multiscale["datasets"][0]["coordinateTransformations"][0]["scale"],
+            [0.1, 0.1],
+        )
+        array = root["0"]
+        np.testing.assert_allclose(
+            _heights(array), t.heights().T, atol=1e-6 * array.attrs["scale_factor"]
+        )
+
+
 def test_reproducible(tmp_path, monkeypatch):
     data = np.random.default_rng(5).standard_normal((50, 30))
     write_zarr_pyramid(data, tmp_path / "a.ozx", (1, 1), "nm", tile_size=8)
