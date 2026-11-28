@@ -1,20 +1,22 @@
 <!--
-Style for this changelog (keep to it so entries stay uniform):
+Don't edit this file by hand. Each PR adds its entry as a fragment in
+changelog.d/, and the release turns the fragments into a new version section
+here with towncrier. Style rules, file names and the release steps are in
+changelog.d/README.md.
 
-- Newest version first. Heading `vX.Y.Z (DDMonYY)`, underlined with dashes.
-  A version not yet released is headed `vX.Y.Z (not yet released)`.
-- One bullet per user-visible change, at most two lines (about 200
-  characters). Say what changed for the user and, if useful, why or by how
-  much. Omit internals: no function, class, file or variable names, no
-  environment variables, no commit or PR references.
-- Start every bullet with one of: `ENH:` (new feature), `BUG:` (fix),
-  `API:` (interface change), `PERF:` (speed or memory), `MAINT:`, `TST:`,
-  `DOC:`, `BUILD:`, `CI:`.
-- Small related fixes may share one bullet. No trailing period on bullets.
+Style, in short: newest version first, headed `vX.Y.Z (DDMonYY)` and
+underlined with dashes. One bullet per user-visible change, at most two lines
+(about 200 characters), starting with ENH:, BUG:, API:, PERF:, SEC:, BUILD:,
+MAINT:, TST:, DOC: or CI:. Say what changed for the user and, if useful, why
+or by how much. Name only public API (functions, classes, arguments), and only
+where needed, e.g. for an API: change; no internal names, environment
+variables, commit, PR or issue references; no trailing period.
 -->
 
 Change log for SurfaceTopography
 ================================
+
+<!-- towncrier release notes start -->
 
 v1.28.0 (14Nov26)
 -----------------
@@ -32,7 +34,7 @@ v1.28.0 (14Nov26)
 - CI: macOS arm64 wheels are built on macOS 15 runners; they still support macOS 14
 
 v1.27.1 (04Nov26)
---------------------------
+-----------------
 
 - MAINT: Conformance goldens record each channel's kind of data and the unit of its
   values; the format description contract specifies how the kind is inferred
