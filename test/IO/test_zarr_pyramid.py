@@ -24,6 +24,7 @@
 
 import json
 import math
+import time
 import zipfile
 
 import numpy as np
@@ -35,7 +36,7 @@ from SurfaceTopography.IO.ZarrPyramid import write_zarr_pyramid
 
 pytestmark = serial_only
 
-zarr = pytest.importorskip("zarr", minversion="3")
+zarr = pytest.importorskip("zarr", minversion="3.1.3")
 
 
 @pytest.fixture
@@ -235,9 +236,12 @@ def test_flat_data(write):
     np.testing.assert_array_equal(array[...], 0)
 
 
-def test_reproducible(tmp_path):
+def test_reproducible(tmp_path, monkeypatch):
     data = np.random.default_rng(5).standard_normal((50, 30))
     write_zarr_pyramid(data, tmp_path / "a.ozx", (1, 1), "nm", tile_size=8)
+    # The files must not depend on when they are written
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now + 1000)
     write_zarr_pyramid(data, tmp_path / "b.ozx", (1, 1), "nm", tile_size=8)
     assert (tmp_path / "a.ozx").read_bytes() == (tmp_path / "b.ozx").read_bytes()
 

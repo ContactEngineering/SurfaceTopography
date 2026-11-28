@@ -35,6 +35,7 @@
 # metadata at the start, which zarr's ZipStore does not control.
 #
 
+import gzip
 import json
 import math
 import os
@@ -140,6 +141,25 @@ def _pack(directory, fobj):
                 }
             }
         ).encode()
+
+
+def _gzip_codec(level):
+    """
+    gzip codec of zarr that leaves the time out of the gzip header of each
+    chunk, so that equal data gives equal files
+    """
+    import zarr
+
+    class ReproducibleGzipCodec(zarr.codecs.GzipCodec):
+        def _encode_sync(self, chunk_bytes, chunk_spec):
+            return chunk_spec.prototype.buffer.from_bytes(
+                gzip.compress(chunk_bytes.to_bytes(), compresslevel=self.level, mtime=0)
+            )
+
+        async def _encode_single(self, chunk_bytes, chunk_spec):
+            return self._encode_sync(chunk_bytes, chunk_spec)
+
+    return ReproducibleGzipCodec(level=level)
 
 
 def write_zarr_pyramid(
@@ -299,7 +319,7 @@ def write_zarr_pyramid(
                 data=level_data.astype(np.float32),
                 chunks=(tile_size, tile_size),
                 shards=shard_shape,
-                compressors=zarr.codecs.GzipCodec(level=compression_level),
+                compressors=_gzip_codec(compression_level),
                 fill_value=np.nan,
                 attributes=array_attributes,
                 dimension_names=("y", "x"),
