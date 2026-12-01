@@ -174,9 +174,12 @@ def problems(rel: str) -> list[str]:
     if WRAP is None and "\n" in raw:
         found.append(f"{rel}: write the bullet on one line; it is not wrapped")
     # What the template appends after the text, e.g. " (#1447)" for a fragment
-    # named after its PR; it counts towards the length limits. The other
-    # checks look at the fragment's own text.
-    suffix = f" (#{match['stem']})" if match["stem"].isdigit() else ""
+    # named after its PR; it counts towards the length limits. Without an
+    # issue_format nothing is appended, whatever the name. The other checks
+    # look at the fragment's own text.
+    suffix = (
+        f" (#{match['stem']})" if NAMED_AFTER_PR and match["stem"].isdigit() else ""
+    )
     lines = rendered(prefix, text + suffix)
     if MAX_LINES is not None and len(lines) > MAX_LINES:
         found.append(
