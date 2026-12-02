@@ -18,6 +18,13 @@ Change log for SurfaceTopography
 
 <!-- towncrier release notes start -->
 
+v1.29.0 (02Dec26)
+-----------------
+
+- ENH: Topographies can be written as a zoomable height pyramid in a single zipped OME-Zarr
+  file, which a web viewer reads from one URL; requires the new `zarr` extra
+- BUILD: Requires Python 3.11 or newer
+
 v1.28.0 (14Nov26)
 -----------------
 
