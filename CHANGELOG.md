@@ -18,6 +18,14 @@ Change log for SurfaceTopography
 
 <!-- towncrier release notes start -->
 
+v1.29.1 (09Dec26)
+-----------------
+
+- PERF: Importing SurfaceTopography no longer loads pandas, openpyxl, h5py, matplotlib and
+  several SciPy subpackages; the readers and analyses that need them load them when used
+- PERF: Format detection rules out MATLAB, Mitutoyo, NMM and IBW files from their first
+  bytes instead of trying to open every file with these readers
+
 v1.29.0 (02Dec26)
 -----------------
 
