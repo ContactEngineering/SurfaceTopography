@@ -37,7 +37,8 @@ import scipy
 from SurfaceTopography.HeightContainer import (NonuniformLineScanInterface,
                                                UniformTopographyInterface)
 
-_rms_percentile = scipy.stats.norm.cdf(-1)
+# scipy.stats.norm.cdf(-1); a literal, so importing this module does not load scipy.stats
+_rms_percentile = 0.15865525393145707
 
 
 def bisect(bearing_area, target_area, rtol=1e-6):

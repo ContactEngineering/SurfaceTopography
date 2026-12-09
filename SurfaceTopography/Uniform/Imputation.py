@@ -27,8 +27,7 @@ Filter pipelines for data imputation (filling undefined data points)
 """
 
 import numpy as np
-import scipy.sparse
-import scipy.sparse.linalg
+import scipy
 
 from ..HeightContainer import UniformTopographyInterface
 from ..UniformLineScanAndTopography import DecoratedUniformTopography

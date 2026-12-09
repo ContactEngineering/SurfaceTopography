@@ -31,13 +31,13 @@ sampled line scans and topography maps.
 """
 
 import numpy as np
-import scipy
 from NuMPI.Tools import Reduction
 
 from ..HeightContainer import UniformTopographyInterface
 from .common import check_profile_decomposition, sum_over_profiles
 
-_mad_to_rms = 1 / scipy.stats.norm.ppf(3 / 4)
+# 1 / scipy.stats.norm.ppf(3 / 4); a literal, so importing this module does not load scipy.stats
+_mad_to_rms = 1.482602218505602
 
 
 def Rq(topography):

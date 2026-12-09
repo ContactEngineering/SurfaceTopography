@@ -46,7 +46,7 @@ containers.
 
 """
 import numpy as np
-import scipy.integrate
+import scipy
 
 
 def compute_1d_moment(x, y, order=1, cumulative=False):
