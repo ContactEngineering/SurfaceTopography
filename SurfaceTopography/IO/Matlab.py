@@ -53,6 +53,20 @@ _NUMERIC_MATLAB_CLASSES = {
 
 # Version 7.3 MAT-files are HDF5 files with a 512-byte MATLAB header
 _MAT73_MAGIC = b"MATLAB 7.3 MAT-file"
+_MAT5_HEADER_SIZE = 128
+
+
+def _mat5_version(header):
+    """Version (0x0100 for MAT 5, 0x0200 for MAT 7.3) from the 128-byte
+    header of a MAT-file, or None if the header has no valid version and
+    endian indicator."""
+    if len(header) < _MAT5_HEADER_SIZE:
+        return None
+    byteorder = {b"IM": "little", b"MI": "big"}.get(header[126:128])
+    if byteorder is None:
+        return None
+    version = int.from_bytes(header[124:126], byteorder)
+    return version if version in (0x0100, 0x0200) else None
 
 
 def _is_2d_array(shape):
@@ -126,8 +140,10 @@ sizes. These need to be manually provided by the user.
     @classmethod
     def can_read(cls, buffer: bytes) -> MagicMatch:
         # MAT-files of version 5 and later (including 7.3, which is HDF5)
-        # start with a text header
-        if buffer.startswith(b"MATLAB"):
+        # start with a 128-byte header: 116 bytes of descriptive text
+        # (usually, but not necessarily, starting with "MATLAB"), 8 bytes of
+        # subsystem data offset, the version and the endian indicator
+        if _mat5_version(buffer) is not None or buffer.startswith(b"MATLAB"):
             return MagicMatch.YES
         # Version 4 has no text header. Its first int32 is MOPT, with
         # M (byte order) 0-4, O 0, P (precision) 0-5, T (type) 0-2, in
@@ -157,7 +173,8 @@ sizes. These need to be manually provided by the user.
         self._fobj = fobj
         self._channels = []
         with OpenFromAny(self._fobj, 'rb') as f:
-            self._hdf5 = f.read(len(_MAT73_MAGIC)) == _MAT73_MAGIC
+            header = f.read(_MAT5_HEADER_SIZE)
+            self._hdf5 = _mat5_version(header) == 0x0200 or header.startswith(_MAT73_MAGIC)
             f.seek(0)
             if self._hdf5:
                 header = self._whosmat_hdf5(f)
