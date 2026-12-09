@@ -29,7 +29,7 @@ height-difference autocorrelation function.
 """
 
 import numpy as np
-import scipy.integrate
+import scipy
 
 from ..Container.Averaging import log_average
 from ..Container.SurfaceContainer import SurfaceContainer

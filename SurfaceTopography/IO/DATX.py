@@ -25,7 +25,6 @@
 # Reference information and implementations:
 # https://gist.github.com/g-s-k/ccffb1e84df065a690e554f4b40cfd3a
 
-import h5py
 import numpy as np
 
 from ..Exceptions import (
@@ -68,6 +67,8 @@ the topography map, its units and undefined data points.
         if callable(fobj):
             fobj = fobj()
         try:
+            import h5py
+
             with h5py.File(fobj, 'r') as h5:
                 # Check if this can be a datx file
                 if 'MetaData' not in h5.keys():
@@ -159,6 +160,8 @@ the topography map, its units and undefined data points.
         fobj = self._fobj
         if callable(fobj):
             fobj = fobj()
+        import h5py
+
         with h5py.File(fobj, 'r') as h5:
             def find_attr(obj, target_key):
                 for key, val in obj.attrs.items():
@@ -245,6 +248,8 @@ the topography map, its units and undefined data points.
         fobj = self._fobj
         if callable(fobj):
             fobj = fobj()
+        import h5py
+
         with h5py.File(fobj, 'r') as h5:
             # Convert from (rows, columns) = (y, x) to (x, y) storage order
             raw_data = np.array(h5[self._surface_path]).T

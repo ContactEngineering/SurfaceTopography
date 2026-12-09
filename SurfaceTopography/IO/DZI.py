@@ -35,9 +35,7 @@ import xml.etree.cElementTree as ET
 from typing import Tuple
 
 import numpy as np
-from matplotlib import colormaps
-from PIL import Image
-from scipy.io import netcdf_file
+import scipy
 
 from ..HeightContainer import UniformTopographyInterface
 from ..Support.JSON import ExtendedJSONEncoder
@@ -162,7 +160,7 @@ def write_dzi(
             nx, ny = subdata.shape
             dx, dy = pixel_physical_sizes
             ox, oy = physical_offsets
-            nc = netcdf_file(fn, "w")
+            nc = scipy.io.netcdf_file(fn, "w")
             nc.createDimension("x", nx)
             nc.createDimension("y", ny)
             if nc_version == 2:
@@ -186,8 +184,12 @@ def write_dzi(
         else:
             # Convert to image and save
             colors = (cmap(subdata.T) * 255).astype(np.uint8)
+            from PIL import Image
+
             # Remove alpha channel before writing
             Image.fromarray(colors[:, :, :3]).save(fn, **kwargs)
+
+    from matplotlib import colormaps
 
     cmap = colormaps.get_cmap(cmap)
 

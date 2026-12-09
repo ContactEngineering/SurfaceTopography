@@ -31,7 +31,7 @@ import pytest
 import scipy.io
 from NuMPI.Testing.Fixtures import serial_only
 
-from SurfaceTopography.IO import MatReader, detect_format, open_topography
+from SurfaceTopography.IO import MagicMatch, MatReader, detect_format, open_topography
 
 pytestmark = serial_only
 
@@ -67,7 +67,10 @@ def test_ignore_non_numeric_variables(tmp_path):
     np.testing.assert_allclose(t.heights(), heights)
 
 
-def _write_mat73(fn, heights):
+_MAT73_TEXT = b'MATLAB 7.3 MAT-file, Platform: GLNXA64, Created on: Thu Oct  8 12:00:00 2026 HDF5 schema 1.00 .'
+
+
+def _write_mat73(fn, heights, text=_MAT73_TEXT):
     """
     Write a minimal version 7.3 MAT-file: a HDF5 file with a 512 byte
     MATLAB header (user block). MATLAB stores matrices in column-major order,
@@ -86,7 +89,6 @@ def _write_mat73(fn, heights):
         d.attrs['MATLAB_empty'] = np.uint8(1)
         d = f.create_dataset('z', data=np.zeros((4, 3), dtype=[('real', '<f8'), ('imag', '<f8')]))
         d.attrs['MATLAB_class'] = np.bytes_('double')
-    text = b'MATLAB 7.3 MAT-file, Platform: GLNXA64, Created on: Thu Oct  8 12:00:00 2026 HDF5 schema 1.00 .'
     header = text.ljust(116, b' ') + b'\x00' * 8 + b'\x00\x02' + b'IM'
     with open(fn, 'r+b') as f:
         f.write(header)
@@ -109,6 +111,28 @@ def test_read_mat73(tmp_path):
         reader = open_topography(f)
         assert reader.format() == 'mat'
         np.testing.assert_allclose(reader.topography(physical_sizes=(1., 1.)).heights(), heights)
+
+
+@pytest.mark.parametrize("version", ["5", "7.3"])
+def test_custom_header_text(tmp_path, version):
+    # The first 116 bytes of the header are descriptive text that need not
+    # start with "MATLAB"; the version and endian indicator identify the file
+    fn = str(tmp_path / 'custom.mat')
+    heights = np.arange(12.).reshape(3, 4)
+    text = b'Written by a custom MAT-file writer'
+    if version == "5":
+        scipy.io.savemat(fn, dict(heights=heights))
+        with open(fn, 'r+b') as f:
+            f.write(text.ljust(116, b' '))
+    else:
+        _write_mat73(fn, heights, text=text)
+
+    with open(fn, 'rb') as f:
+        assert MatReader.can_read(f.read(512)) == MagicMatch.YES
+    assert detect_format(fn) == 'mat'
+    reader = open_topography(fn)
+    assert reader.format() == 'mat'
+    np.testing.assert_allclose(reader.topography(physical_sizes=(1., 1.)).heights(), heights)
 
 
 @pytest.mark.parametrize("fraction", [0.5, 0.9])

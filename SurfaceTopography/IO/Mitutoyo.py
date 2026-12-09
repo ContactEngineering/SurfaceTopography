@@ -29,13 +29,12 @@ import re
 
 import dateutil.parser
 import numpy as np
-import openpyxl
 
 from ..Exceptions import MetadataAlreadyFixedByFile
 from ..NonuniformLineScan import NonuniformLineScan
 from ..Support.UnitConversion import get_unit_conversion_factor
 from ..UniformLineScanAndTopography import UniformLineScan
-from .Reader import ChannelInfo, ReaderBase
+from .Reader import ChannelInfo, MagicMatch, ReaderBase
 
 R_metric_regex = re.compile(
     r"(?P<key>[^\s]+)\s+(?P<value>[+-]?(?:[0-9]*[.])?[0-9]+)\s+(?P<unit>[^\s]*)"
@@ -62,6 +61,17 @@ testers. The file contains a line scan and standard roughness metrics; the
 latter are reported as metadata.
     """
 
+    @classmethod
+    def can_read(cls, buffer: bytes) -> MagicMatch:
+        # An .xlsx workbook is a ZIP archive: rule out anything else from its first
+        # bytes, so that format detection does not open (and import openpyxl
+        # for) files of other formats
+        if len(buffer) < 4:
+            return MagicMatch.MAYBE
+        if buffer[:4] in (b"PK\x03\x04", b"PK\x05\x06"):
+            return MagicMatch.MAYBE
+        return MagicMatch.NO
+
     def __init__(self, fobj):
         """
         Open Excel spreadsheet produced by Mitutoyo SurfTest surface roughness
@@ -77,6 +87,8 @@ latter are reported as metadata.
         fobj : filename or file object
              File to read.
         """
+
+        import openpyxl
 
         if callable(fobj):
             fobj = fobj()

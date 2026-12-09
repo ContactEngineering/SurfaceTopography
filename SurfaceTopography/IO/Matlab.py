@@ -26,14 +26,13 @@
 
 import struct
 
-import h5py
 import numpy as np
-from scipy.io import loadmat, whosmat
+import scipy
 
 from ..Exceptions import CorruptFile, FileFormatMismatch
 from ..UniformLineScanAndTopography import Topography
 from .common import OpenFromAny, check_hdf5_size, check_stream_size, stream_size
-from .Reader import ReaderBase, ChannelInfo
+from .Reader import ChannelInfo, MagicMatch, ReaderBase
 
 # MATLAB classes that hold numerical data that can be interpreted as heights.
 # Other classes (char, cell, struct, sparse, objects, function handles) are
@@ -54,6 +53,20 @@ _NUMERIC_MATLAB_CLASSES = {
 
 # Version 7.3 MAT-files are HDF5 files with a 512-byte MATLAB header
 _MAT73_MAGIC = b"MATLAB 7.3 MAT-file"
+_MAT5_HEADER_SIZE = 128
+
+
+def _mat5_version(header):
+    """Version (0x0100 for MAT 5, 0x0200 for MAT 7.3) from the 128-byte
+    header of a MAT-file, or None if the header has no valid version and
+    endian indicator."""
+    if len(header) < _MAT5_HEADER_SIZE:
+        return None
+    byteorder = {b"IM": "little", b"MI": "big"}.get(header[126:128])
+    if byteorder is None:
+        return None
+    version = int.from_bytes(header[124:126], byteorder)
+    return version if version in (0x0100, 0x0200) else None
 
 
 def _is_2d_array(shape):
@@ -124,6 +137,26 @@ the second (column) index along y. Matlab files do not store units or physical
 sizes. These need to be manually provided by the user.
     '''
 
+    @classmethod
+    def can_read(cls, buffer: bytes) -> MagicMatch:
+        # MAT-files of version 5 and later (including 7.3, which is HDF5)
+        # start with a 128-byte header: 116 bytes of descriptive text
+        # (usually, but not necessarily, starting with "MATLAB"), 8 bytes of
+        # subsystem data offset, the version and the endian indicator
+        if _mat5_version(buffer) is not None or buffer.startswith(b"MATLAB"):
+            return MagicMatch.YES
+        # Version 4 has no text header. Its first int32 is MOPT, with
+        # M (byte order) 0-4, O 0, P (precision) 0-5, T (type) 0-2, in
+        # either byte order.
+        if len(buffer) < 4:
+            return MagicMatch.MAYBE
+        for byteorder in ("little", "big"):
+            mopt = int.from_bytes(buffer[:4], byteorder)
+            o, p, t = mopt // 100 % 10, mopt // 10 % 10, mopt % 10
+            if mopt < 5000 and o == 0 and p <= 5 and t <= 2:
+                return MagicMatch.MAYBE
+        return MagicMatch.NO
+
     def __init__(self, fobj):
         """
         Reads a surface profile from a Matlab file and presents it in a
@@ -140,13 +173,14 @@ sizes. These need to be manually provided by the user.
         self._fobj = fobj
         self._channels = []
         with OpenFromAny(self._fobj, 'rb') as f:
-            self._hdf5 = f.read(len(_MAT73_MAGIC)) == _MAT73_MAGIC
+            header = f.read(_MAT5_HEADER_SIZE)
+            self._hdf5 = _mat5_version(header) == 0x0200 or header.startswith(_MAT73_MAGIC)
             f.seek(0)
             if self._hdf5:
                 header = self._whosmat_hdf5(f)
             else:
                 _check_mat5_size(f)
-                header = whosmat(f)  # Only read header
+                header = scipy.io.whosmat(f)  # Only read header
         for name, shape, data_class in header:
             if data_class not in _NUMERIC_MATLAB_CLASSES or not _is_2d_array(shape):
                 continue
@@ -174,6 +208,8 @@ sizes. These need to be manually provided by the user.
             raise CorruptFile("The file ended within the MAT-file header; it is probably truncated.")
         check_hdf5_size(f)
         try:
+            import h5py
+
             h5 = h5py.File(f, 'r')
         except OSError:
             raise FileFormatMismatch("MAT-file 7.3 does not contain HDF5 data.")
@@ -213,11 +249,13 @@ sizes. These need to be manually provided by the user.
 
         with OpenFromAny(self._fobj, 'rb') as f:
             if self._hdf5:
+                import h5py
+
                 with h5py.File(f, 'r') as h5:
                     # Transpose from column-major storage to MATLAB shape
                     heights = np.asarray(h5[name][...]).T
             else:
-                heights = loadmat(f, variable_names=[name])[name]
+                heights = scipy.io.loadmat(f, variable_names=[name])[name]
 
         topography = Topography(
             heights, physical_sizes=self._check_physical_sizes(physical_sizes), unit=unit,

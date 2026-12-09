@@ -34,7 +34,6 @@ import re
 import struct
 
 import numpy as np
-from igor2.binarywave import load as loadibw
 
 from ..Exceptions import CorruptFile, MetadataAlreadyFixedByFile, UnsupportedFormatFeature
 from ..Support.UnitConversion import (
@@ -44,7 +43,7 @@ from ..Support.UnitConversion import (
 )
 from ..UniformLineScanAndTopography import Topography, UniformLineScan
 from .common import OpenFromAny, check_stream_size
-from .Reader import ChannelInfo, ReaderBase, data_kind_from_unit
+from .Reader import ChannelInfo, MagicMatch, ReaderBase, data_kind_from_unit
 
 # Asylum Research writes the same `dataUnits` into the wave header for all
 # channels of an image, even for channels that are not lengths (e.g. phase
@@ -175,6 +174,19 @@ on the physical size of the topography map as well as its units.
 '''
 
     # Reads in the positions of all the data and metadata
+
+    @classmethod
+    def can_read(cls, buffer: bytes) -> MagicMatch:
+        # Igor binary waves start with their version (1, 2, 3 or 5) as an
+        # int16 in either byte order. Versions other than 5 are accepted
+        # here so that opening them reports that they are not supported.
+        if len(buffer) < 2:
+            return MagicMatch.MAYBE
+        for byteorder in ("little", "big"):
+            if int.from_bytes(buffer[:2], byteorder) in (1, 2, 3, 5):
+                return MagicMatch.MAYBE
+        return MagicMatch.NO
+
     def __init__(self, file_path):
         # Note: igor2 has no partial-read support, so the wave data is
         # loaded here as well - but only the metadata is kept on the
@@ -184,6 +196,8 @@ on the physical size of the topography map as well as its units.
         self._file_path = file_path
         with OpenFromAny(file_path, 'rb') as f:
             _check_ibw_size(f)
+            from igor2.binarywave import load as loadibw
+
             file = loadibw(f)
 
         if file['version'] != 5:
@@ -353,6 +367,8 @@ on the physical size of the topography map as well as its units.
 
         # Load the data on demand; the reader itself only holds metadata
         with OpenFromAny(self._file_path, 'rb') as f:
+            from igor2.binarywave import load as loadibw
+
             wave_data = loadibw(f)['wave']['wData']
 
         _info = channel.info.copy()

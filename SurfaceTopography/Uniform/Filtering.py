@@ -26,7 +26,7 @@
 import numpy as np
 from NuMPI import MPI
 from NuMPI.Tools import Reduction
-from scipy.signal import get_window
+import scipy
 
 from ..FFTTricks import get_window_2D
 from ..HeightContainer import UniformTopographyInterface
@@ -197,14 +197,14 @@ class WindowedUniformTopography(DecoratedUniformTopography):
         if window_name is not None and window_name != 'None':
             if direction == 'x':
                 # Get window from scipy.signal
-                win = get_window(window_name, nx)
+                win = scipy.signal.get_window(window_name, nx)
                 # Normalize window
                 win *= np.sqrt(nx / (win ** 2).sum())
             elif direction == 'y':
                 if self.parent_topography.dim == 1:
                     raise ValueError("Direction 'y' does not make sense for line scans.")
                 # Get window from scipy.signal
-                win = get_window(window_name, ny)
+                win = scipy.signal.get_window(window_name, ny)
                 # Normalize window
                 win *= np.sqrt(ny / (win ** 2).sum())
             elif direction == 'radial':

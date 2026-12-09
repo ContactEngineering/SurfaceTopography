@@ -27,12 +27,11 @@ import zipfile
 
 import dateutil.parser
 import numpy as np
-import pandas as pd
 
 from ..Exceptions import CorruptFile, MetadataAlreadyFixedByFile
 from ..Support.UnitConversion import get_unit_conversion_factor, mangle_length_unit_utf8
 from ..UniformLineScanAndTopography import Topography
-from .Reader import ChannelInfo, ReaderBase
+from .Reader import ChannelInfo, MagicMatch, ReaderBase
 
 #
 # Reference information and implementations:
@@ -106,6 +105,17 @@ DAT files per scan line. Each scan is reported as a separate channel.
     def _parse_value_and_unit(s):
         value, unit = s.split(" ", maxsplit=1)
         return float(value), unit.strip("[").strip("]")
+
+    @classmethod
+    def can_read(cls, buffer: bytes) -> MagicMatch:
+        # An NMM scan is a ZIP archive: rule out anything else from its first
+        # bytes, so that format detection does not open (and import pandas
+        # for) files of other formats
+        if len(buffer) < 4:
+            return MagicMatch.MAYBE
+        if buffer[:4] in (b"PK\x03\x04", b"PK\x05\x06"):
+            return MagicMatch.MAYBE
+        return MagicMatch.NO
 
     def __init__(self, fobj, rtol=1e-6):
         """
@@ -212,6 +222,8 @@ DAT files per scan line. Each scan is reported as a separate channel.
 
     def _read(self, dsc_file, dat_file):
         # Read data file (DAT)
+        import pandas as pd
+
         dat = pd.read_csv(dat_file, sep=r"\s+", header=None)
 
         # Read index (DSC) file describing the individual data (DAT) file

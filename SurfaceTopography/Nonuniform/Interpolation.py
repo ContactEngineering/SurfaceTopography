@@ -24,7 +24,7 @@
 # SOFTWARE.
 #
 
-import scipy.interpolate
+import scipy
 
 from ..Exceptions import ReentrantDataError
 from ..HeightContainer import NonuniformLineScanInterface

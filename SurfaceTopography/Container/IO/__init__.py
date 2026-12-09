@@ -29,7 +29,6 @@
 import io
 import os
 
-import requests
 
 from ...Exceptions import CannotDetectFileFormat, UnknownFileFormat
 from .CE import CEReader, write_containers  # noqa: F401
@@ -187,6 +186,8 @@ def read_published_container(publication_url, **request_args):
 
     # If we send json as a request header, then contact.engineering will response with a JSON dictionary
     custom_headers = request_args.pop('headers', {})
+    import requests
+
     response = requests.get(publication_url,
                             headers={'Accept': 'application/json', **custom_headers},
                             **request_args)
