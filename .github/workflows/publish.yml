@@ -11,8 +11,7 @@ jobs:
   build:
     runs-on: ubuntu-26.04
     permissions:
-      # Push the documentation to gh-pages
-      contents: write
+      contents: read
       # OIDC token for PyPI trusted publishing
       id-token: write
 
