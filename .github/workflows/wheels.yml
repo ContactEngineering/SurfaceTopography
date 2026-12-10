@@ -75,9 +75,38 @@ jobs:
           path: ./wheelhouse/*.whl
           name: ${{ matrix.python }}-${{ matrix.buildplat[1] }}-${{ matrix.buildplat[2] }}
 
+  # Built here, not in a workflow of its own, so that one workflow uploads every
+  # file of a release: PyPI flags a release whose files were published by
+  # different workflows as of inconsistent provenance
+  build_sdist:
+    name: Build source package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.15'
+
+      - name: Build source package
+        run: |
+          pip install build
+          python -m build --sdist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ./dist/*.tar.gz
+          name: sdist
+
   publish:
-    name: Publish wheels
-    needs: build_wheels
+    name: Publish wheels and source package
+    needs: [build_wheels, build_sdist]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     # Must match the environment configured for the trusted publisher on PyPI
@@ -95,25 +124,27 @@ jobs:
         with:
           path: artifacts
 
-      # Two jobs that build a wheel of the same name would overwrite each other
+      # Two jobs that build a file of the same name would overwrite each other
       # in one folder, and a longer file overwritten by a shorter one is left
       # with trailing bytes that PyPI rejects
-      - name: Collect wheels
+      - name: Collect wheels and source package
         run: |
-          mkdir wheelhouse
-          duplicates=$(find artifacts -name '*.whl' -exec basename {} \; | sort | uniq -d)
+          mkdir dist
+          duplicates=$(find artifacts \( -name '*.whl' -o -name '*.tar.gz' \) -exec basename {} \; | sort | uniq -d)
           if [ -n "$duplicates" ]; then
-              echo "::error::Wheels built by more than one job: $duplicates"
+              echo "::error::Files built by more than one job: $duplicates"
               exit 1
           fi
-          find artifacts -name '*.whl' -exec cp {} wheelhouse/ \;
-          ls -l wheelhouse
+          find artifacts \( -name '*.whl' -o -name '*.tar.gz' \) -exec cp {} dist/ \;
+          ls -l dist
         shell: bash
 
-      - name: Release wheels
+      - name: Release wheels and source package
         uses: softprops/action-gh-release@v3
         with:
-          files: wheelhouse/*.whl
+          files: |
+            dist/*.whl
+            dist/*.tar.gz
 
       - name: Check tag
         id: check-tag
@@ -127,4 +158,4 @@ jobs:
         if: steps.check-tag.outputs.match == 'true'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          packages-dir: wheelhouse/
+          packages-dir: dist/
