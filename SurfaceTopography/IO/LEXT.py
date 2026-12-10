@@ -27,8 +27,9 @@
 #
 
 from ..Exceptions import CorruptFile, FileFormatMismatch
+from . import processing as P
 from .binary import TIFFContainer
-from .expr import C, F, Tup, V
+from .expr import C, Cond, DictExpr, F, Tup, V
 from .Reader import Check, CompoundLayout, DeclarativeReaderBase, MagicMatch
 
 # The height data lives in the page marked HEIGHT; the measurement
@@ -56,6 +57,81 @@ _calibration = _data_desc.ImageCommonSettingsInfo
 # `MakerCalibrationValueX`) refers to the image width, i.e. the columns.
 _nb_grid_pts_x = _metadata_page.shape[1]
 _nb_grid_pts_y = _metadata_page.shape[0]
+
+
+# Corrections and filters of the height data, from the `HeightInfo` section of
+# the measurement metadata. Olympus does not document these entries; they are
+# mapped from their names and their location among the properties of the
+# height data, as flags ("1" on, "0" off) of corrections the instrument
+# applied when it computed the heights. The unit of
+# `OpticalLimitationCutoffValue` is unknown, so the value is reported as
+# found. Corrections of the intensity and color images (e.g.
+# `ShadingCorrection`) do not concern the heights and are ignored.
+def _flag(key):
+    return F.get(_height_info, key, None)
+
+
+_HEIGHT_FLAGS = [
+    "FieldCurvatureCorrection",
+    "OpticalLimitationFilter",
+    "SaturationCorrection",
+    "DarkCorrection",
+]
+
+
+def _processing():
+    present = None
+    raw = None
+    for key in _HEIGHT_FLAGS:
+        p = _flag(key) != None  # noqa: E711
+        r = _flag(key) == "0"
+        present = p if present is None else present | p
+        raw = r if raw is None else raw & r
+    return P.processing_expr(
+        [
+            (
+                _flag("FieldCurvatureCorrection") == "1",
+                P.step_expr(P.FIELD_CURVATURE_CORRECTION, P.APPLIED_BY_INSTRUMENT),
+            ),
+            (
+                _flag("OpticalLimitationFilter") == "1",
+                P.step_expr(
+                    P.FILTER,
+                    P.APPLIED_BY_INSTRUMENT,
+                    parameters=Cond(
+                        _flag("OpticalLimitationCutoffValue") != None,  # noqa: E711
+                        DictExpr(
+                            {
+                                "type": "optical limitation",
+                                "cutoff_value": F.float(
+                                    _flag("OpticalLimitationCutoffValue")
+                                ),
+                            }
+                        ),
+                        DictExpr({"type": "optical limitation"}),
+                    ),
+                ),
+            ),
+            (
+                _flag("SaturationCorrection") == "1",
+                P.step_expr(
+                    P.CORRECTION,
+                    P.APPLIED_BY_INSTRUMENT,
+                    parameters={"operation": "saturation correction"},
+                ),
+            ),
+            (
+                _flag("DarkCorrection") == "1",
+                P.step_expr(
+                    P.CORRECTION,
+                    P.APPLIED_BY_INSTRUMENT,
+                    parameters={"operation": "dark correction"},
+                ),
+            ),
+        ],
+        raw=raw,
+        present=present,
+    )
 
 
 def _physical_size(nb_grid_pts, data_per_pixel, calibration_value):
@@ -159,6 +235,7 @@ TIFF-based LEXT files of Olympus LEXT laser scanning confocal microscopes.
             "uniform": True,
             "unit": "µm",
             "info": {
+                "processing": _processing(),
                 "raw_metadata": {
                     "pages": F.pluck(C.pages, "tags"),
                     "measurement": _image_desc,

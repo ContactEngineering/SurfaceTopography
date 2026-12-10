@@ -43,6 +43,7 @@ from ..Support.UnitConversion import (
     mangle_length_unit_utf8,
 )
 from ..UniformLineScanAndTopography import Topography
+from . import processing as P
 from .common import OpenFromAny, check_stream_size, stream_size
 from .Reader import ChannelInfo, MagicMatch, ReaderBase
 
@@ -192,6 +193,105 @@ def _gwy_unit(data_field, key):
         return ""
 
 
+# Gwyddion functions and tools that correspond to a step of the processing
+# vocabulary, with fixed parameters; all others are reported as `other`.
+# Names are those of Gwyddion's process modules (`modules/process/`) and tool
+# types (`modules/tools/`).
+_GWYDDION_STEPS = {
+    "proc::level": (P.PLANE_FIT, {"order": 1}),
+    "proc::facet_level": (P.PLANE_FIT, {"method": "facet"}),
+    "proc::align_rows": (P.LINE_FIT, {}),
+    "proc::polylevel": (P.POLYNOMIAL_LEVELLING, {}),
+    "proc::flatten_base": (P.FLATTENING, {}),
+    "proc::fix_zero": (P.OFFSET_REMOVAL, {}),
+    "proc::zero_mean": (P.OFFSET_REMOVAL, {}),
+    "proc::fft_filter_1d": (P.FILTER, {"type": "FFT"}),
+    "proc::fft_filter_2d": (P.FILTER, {"type": "FFT"}),
+    "proc::gaussian_filter": (P.FILTER, {"type": "gaussian"}),
+    "proc::laplace": (P.INTERPOLATION, {}),
+    "tool::GwyToolLevel3": (P.PLANE_FIT, {"order": 1, "method": "three points"}),
+    "tool::GwyToolFilter": (P.FILTER, {}),
+}
+
+# An entry of a Gwyddion log: `qualifier::function(arguments)@time`
+_GWYDDION_LOG_ENTRY = re.compile(r"^(?P<type>\w+)::(?P<function>[^(@]+)(?:\((?P<args>.*)\))?(?:@(?P<time>[^@]*))?$")
+# Arguments are `name=value` pairs separated by ", "; strings are quoted
+_GWYDDION_LOG_ARGUMENT = re.compile(r'\s*([^=,\s]+)=("(?:[^"\\]|\\.)*"|[^,]*)\s*(?:,|$)')
+
+
+def _parse_gwyddion_log_value(value):
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        return value[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+    elif value in ("True", "False"):
+        return value == "True"
+    try:
+        return int(value)
+    except ValueError:
+        pass
+    try:
+        number = float(value)
+    except ValueError:
+        return value
+    # NaN and infinities are not JSON-serializable
+    return number if np.isfinite(number) else value
+
+
+def parse_gwyddion_log(entries):
+    """
+    Convert the entries of a Gwyddion data processing log into processing
+    steps.
+
+    Gwyddion logs every operation on a channel in the string list
+    `/<n>/data/log`, as `qualifier::function(name=value, ...)@time` (see
+    `app/log.c` of Gwyddion and the "Data Process Log" section of its user
+    guide). `proc::` entries are data processing functions and `tool::`
+    entries operations of tools; both are reported as software steps.
+    `file::` entries record the import or export of the data and are not
+    processing; `builtin::` entries (duplicate, undo, redo) and entries of
+    other data types (graphs, volume data) are ignored.
+
+    Parameters
+    ----------
+    entries : list of str
+        Log entries.
+
+    Returns
+    -------
+    steps : list of dict
+        Processing steps.
+    """
+    steps = []
+    for entry in entries:
+        match = _GWYDDION_LOG_ENTRY.match(entry.strip())
+        if match is None or match["type"] not in ("proc", "tool"):
+            continue
+        function = match["function"].strip()
+        qualified_name = f"{match['type']}::{function}"
+        name, parameters = _GWYDDION_STEPS.get(qualified_name, (P.OTHER, {}))
+        parameters = {"operation": function, **parameters}
+        if match["args"]:
+            for key, value in _GWYDDION_LOG_ARGUMENT.findall(match["args"]):
+                parameters.setdefault(key, _parse_gwyddion_log_value(value))
+        steps.append(
+            P.step(
+                name, P.APPLIED_BY_SOFTWARE, software="Gwyddion", parameters=parameters
+            )
+        )
+    return steps
+
+
+def _processing_from_log(log):
+    """Processing information from the log of a channel, if there is one."""
+    try:
+        entries = log["GwyStringList"]["strings"]
+    except (KeyError, TypeError):
+        return None
+    # Without processing entries, the log does not show what happened to the
+    # data before it was imported into Gwyddion
+    return P.processing(parse_gwyddion_log(entries))
+
+
 def _sanitize_size(size):
     """Gwyddion accepts negative sizes and replaces vanishing ones with 1."""
     return abs(size) if size != 0 else 1.0
@@ -321,6 +421,9 @@ software [Gwyddion](http://gwyddion.net/).
                                     "instrument": _instrument_from_meta(
                                         self._metadata.get(f"/{index}/meta")
                                     ),
+                                    "processing": _processing_from_log(
+                                        self._metadata.get(f"/{index}/data/log")
+                                    ),
                                     "raw_metadata": {
                                         key: value
                                         for key, value in self._metadata.items()
@@ -429,6 +532,10 @@ def _gwy_write_component(f, name, type_char, value):
         _gwy_write_atomic(f, value, "d")
     elif type_char == "s":  # string
         _write_null_terminated_string(f, value)
+    elif type_char == "S":  # string array
+        f.write(pack("<L", len(value)))
+        for item in value:
+            _write_null_terminated_string(f, item)
     elif type_char == "D":  # double array
         arr = np.asarray(value, dtype="<f8")
         f.write(pack("<L", arr.size))

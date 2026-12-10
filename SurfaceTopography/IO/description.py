@@ -37,11 +37,7 @@ or executed by a foreign-language engine. `count_opaque` reports them.
 
 import numpy as np
 
-from ..Exceptions import (
-    ERROR_CLASSES,
-    CorruptFile,
-    UnsupportedSchema,
-)
+from ..Exceptions import ERROR_CLASSES, CorruptFile, UnsupportedSchema
 from . import expr
 from .binary import (
     BinaryArray,
@@ -954,7 +950,9 @@ def capabilities(document):
     def walk(obj):
         if isinstance(obj, dict):
             node_type = obj.get("type")
-            if node_type in _NODE_CAPABILITIES:
+            # Mappings inside expressions (e.g. `info` entries) may have a
+            # key `type` whose value is not a node type
+            if isinstance(node_type, str) and node_type in _NODE_CAPABILITIES:
                 found.add(_NODE_CAPABILITIES[node_type])
             if obj.get("kind") == "call":
                 capability = expr.FUNCTION_CAPABILITIES.get(obj.get("name"))

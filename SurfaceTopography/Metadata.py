@@ -3,7 +3,7 @@ pydantic models for the `info` dictionary which stores metadata
 """
 
 from datetime import datetime
-from typing import Optional, Union
+from typing import Any, Literal, Optional, Union
 
 import pydantic
 
@@ -61,6 +61,37 @@ class InstrumentModel(pydantic.BaseModel):
         return value
 
 
+class ProcessingStepModel(pydantic.BaseModel):
+    """
+    A processing step applied to the stored data. The vocabulary of `name`
+    is defined in `SurfaceTopography.IO.processing`.
+    """
+
+    name: str
+    # "instrument" (including its acquisition software) or "software"
+    # (analysis software after the measurement)
+    applied_by: Literal["instrument", "software"]
+    # Name of the software that applied the step
+    software: Optional[str] = None
+    # Details of the step (orders, filter types, cutoffs, ...)
+    parameters: Optional[dict[str, Any]] = None
+
+
+class ProcessingModel(pydantic.BaseModel):
+    """Processing information of the data, see `SurfaceTopography.IO.processing`."""
+
+    # None if the file does not allow a decision
+    history: Optional[Literal["raw", "instrument-processed", "manually-processed"]] = None
+    steps: list[ProcessingStepModel] = []
+
+    @pydantic.model_serializer(mode="wrap")
+    def _keep_history(self, handler):
+        # `history` is reported even if undetermined (None), also when the
+        # `info` dictionary is dumped with `exclude_none`
+        d = handler(self)
+        return {"history": self.history, "steps": d.get("steps", [])}
+
+
 class InfoModel(pydantic.BaseModel):
     """
     Model of the `info` dictionary of a topography. The listed fields are
@@ -77,6 +108,8 @@ class InfoModel(pydantic.BaseModel):
     acquisition_time: Optional[datetime] = None
     # Instrument information
     instrument: Optional[InstrumentModel] = None
+    # Processing applied to the data, as recorded in the file
+    processing: Optional[ProcessingModel] = None
     # Finally, allow attachment of raw metadata that will depend on the reader
     raw_metadata: Optional[Union[dict, list]] = None
 

@@ -35,13 +35,18 @@ import struct
 
 import numpy as np
 
-from ..Exceptions import CorruptFile, MetadataAlreadyFixedByFile, UnsupportedFormatFeature
+from ..Exceptions import (
+    CorruptFile,
+    MetadataAlreadyFixedByFile,
+    UnsupportedFormatFeature,
+)
 from ..Support.UnitConversion import (
     get_unit_conversion_factor,
     is_length_unit,
     mangle_length_unit_utf8,
 )
 from ..UniformLineScanAndTopography import Topography, UniformLineScan
+from . import processing as P
 from .common import OpenFromAny, check_stream_size
 from .Reader import ChannelInfo, MagicMatch, ReaderBase, data_kind_from_unit
 
@@ -136,6 +141,63 @@ def _acquisition_time(note):
         except ValueError:
             pass
     return None
+
+
+def _int_or_none(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _processing(note, layer):
+    """
+    Processing of an image layer, from the per-layer note entries
+    `Planefit <layer>`, `PlanefitOrder <layer>` and `FlattenOrder <layer>`.
+
+    The values are the labels of the "Save Planefit" setting of the Asylum
+    software, which is applied to the saved data (AR SPM Software User Guide
+    18A, sec. 12.4.5: "Caution This will modify the Saved data! None Saves
+    the raw data. Offset ... Planefit Subtracts a first order XY Plane ...
+    Flatten 0 ... Flatten 1 Removes the offset and slope from each individual
+    line"). The "Live Flatten" setting (`RealPlanefit`) only affects the
+    display and is ignored; so are the channel-type `<Channel>SavePlanefit`
+    codes, whose numbering is undocumented.
+    """
+    planefit = note.get(f"Planefit {layer}")
+    if not isinstance(planefit, str):
+        return None
+    planefit = planefit.strip()
+    if planefit == "None":
+        return P.processing(raw=True)
+    elif planefit == "Offset":
+        steps = [P.step(P.OFFSET_REMOVAL, P.APPLIED_BY_INSTRUMENT)]
+    elif planefit.startswith("Flatten"):
+        order = _int_or_none(note.get(f"FlattenOrder {layer}"))
+        if order is None or order < 0:
+            order = _int_or_none(planefit[len("Flatten"):])
+        steps = [
+            P.step(
+                P.LINE_FIT,
+                P.APPLIED_BY_INSTRUMENT,
+                parameters=None if order is None or order < 0 else {"order": order},
+            )
+        ]
+    elif planefit == "Planefit":
+        order = _int_or_none(note.get(f"PlanefitOrder {layer}"))
+        steps = [
+            P.step(
+                P.PLANE_FIT,
+                P.APPLIED_BY_INSTRUMENT,
+                parameters={"order": order if order is not None and order > 0 else 1},
+            )
+        ]
+    else:
+        # E.g. histogram or masked flattening
+        steps = [
+            P.step(P.OTHER, P.APPLIED_BY_INSTRUMENT, parameters={"operation": planefit})
+        ]
+    return P.processing(steps)
 
 
 def _check_ibw_size(f):
@@ -307,6 +369,9 @@ on the physical size of the topography map as well as its units.
             else:
                 channel_data_unit = data_unit
 
+            # Channel `i` is image layer `i` of the wave
+            processing = _processing(note, i)
+
             # The lateral unit is the unit of the topography; heights that
             # are lengths are converted to this unit
             unit = lateral_unit
@@ -332,7 +397,7 @@ on the physical size of the topography map as well as its units.
                     data_kind=data_kind_from_unit(channel_data_unit, channel_name, ascii_angstrom=False),
                     height_scale_factor=height_scale_factor,
                     uniform=True,
-                    info=info,
+                    info=info if processing is None else {**info, "processing": processing},
                 )
             ]
 

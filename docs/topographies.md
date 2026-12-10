@@ -190,6 +190,7 @@ omitted from `t.info`.
 | `acquisition_time` | `datetime` | date and time of the measurement |
 | `instrument` | `InstrumentModel` | `name`, `vendor`, `serial` (instrument/controller), `scanner_serial`, `software`, `parameters` |
 | `instrument.parameters` | `InstrumentParametersModel` | `name`, `resolution` and `tip_radius`, each `{"value": float, "unit": str}` |
+| `processing` | `ProcessingModel` | `history` and `steps`: processing of the data recorded in the file, see [below](#processing-information) |
 | `raw_metadata` | `dict` or `list` | reader-specific metadata as found in the file |
 | `channel_name` | `str` | name of the data channel |
 | `datafile` | `dict` | information on the data file, attached by container readers |
@@ -206,6 +207,64 @@ print(t.info)  # {'instrument': {'name': 'AFM'}, 'sample': 'A1'}
 `info` returns a new dictionary on every access; modifying it does not
 change the topography. Pipeline functions accept `info={...}` with entries
 that are merged into the `info` of their parent.
+
+### Processing information
+
+Readers report what a file says about the processing of its data in
+`info["processing"]`:
+
+```python
+{
+    "history": "raw",  # or "instrument-processed", "manually-processed", None
+    "steps": [
+        {"name": "plane fit", "applied_by": "instrument",  # or "software"
+         "software": "Gwyddion",       # optional
+         "parameters": {"order": 1}},  # optional
+    ],
+}
+```
+
+`steps` lists the operations applied to the stored data, in order where the
+file gives one. `history` classifies the data:
+
+- `"manually-processed"`: at least one step was applied after the
+  measurement in analysis software (Gwyddion, WSxM, ...); this takes
+  precedence over steps of the instrument,
+- `"instrument-processed"`: steps were applied only by the instrument or its
+  acquisition software, including filters,
+- `"raw"`: the file shows that nothing was applied, i.e. all processing flags
+  the reader knows for the format are present and off,
+- `None`: the file does not allow a decision.
+
+The key is present if and only if the file contains a field that the reader
+interprets as processing information; files without such fields have no
+`processing` entry. `history` is always reported when the key is present,
+also when it is `None`.
+
+Step names come from a small vocabulary defined in
+`SurfaceTopography.IO.processing` (`"plane fit"`, `"line fit"`,
+`"polynomial levelling"`, `"offset removal"`, `"tilt removal"`,
+`"flattening"`, `"form removal"`, `"filter"`, `"interpolation"`,
+`"reference subtraction"`, `"field curvature correction"`,
+`"sinusoid subtraction"`, `"correction"`, `"other"`); details such as orders,
+filter types and cutoffs are in `parameters`, and `"correction"` and
+`"other"` name the operation in `parameters["operation"]`. All entries are
+JSON-serializable. The module also contains `step`, `processing` and
+`history_from_steps`, which build these entries.
+
+| Format | Source of the information |
+|-|-|
+| Asylum Research IBW | the "Save Planefit" of each image layer (`Planefit <n>`) |
+| Bruker Vision64 OPDx | low-pass filter and reference subtraction in the measurement settings |
+| FRT MicroProf | the automatic data filtering (despiking, measurement filter, tip simulation) |
+| Gwyddion GWY | the data processing log of the channel |
+| Mitutoyo | the cutoff of the profile filter |
+| Olympus LEXT | field curvature, saturation and dark correction, optical limitation filter |
+| Sensofar PLUX | whether the recipe applied its filter and form-removal terms |
+| WSxM | the image processes listed in the header |
+| Zygo MetroPro | tilt bias removal, discontinuity and pre-connect filters |
+
+Other readers report no processing information.
 
 ## Analysis and pipeline functions
 
