@@ -23,7 +23,9 @@ jobs:
         - [ubuntu-22.04, manylinux, aarch64]
         - [macos-15, macosx, arm64]
         - [windows-2022, win, AMD64]
-        - [windows-2022, win, ARM64]
+        # Native: on an x64 runner the build is not cross-compiled, and the
+        # "ARM64" job made an AMD64 wheel with the same name as the AMD64 one
+        - [windows-11-arm, win, ARM64]
         python: ["cp311", "cp312", "cp313", "cp314"]
       fail-fast: false
 
@@ -62,6 +64,9 @@ jobs:
           CIBW_ENVIRONMENT_PASS_LINUX: RUNNER_OS DISCOVER_VERSION
           CIBW_BEFORE_BUILD_WINDOWS: pip install delvewheel
           CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: delvewheel repair -w {dest_dir} {wheel}
+          # The runner's MinGW gcc builds x86-64 only; on ARM64 make Meson use
+          # MSVC, which is native there
+          CIBW_CONFIG_SETTINGS_WINDOWS: ${{ matrix.buildplat[2] == 'ARM64' && 'setup-args=--vsenv' || '' }}
           CIBW_TEST_COMMAND: python -c "import SurfaceTopography; print(SurfaceTopography.__version__)"
           CIBW_TEST_SKIP: "*-*linux_{aarch64,ppc64le,s390x}"
 
@@ -88,8 +93,22 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          path: wheelhouse
-          merge-multiple: true
+          path: artifacts
+
+      # Two jobs that build a wheel of the same name would overwrite each other
+      # in one folder, and a longer file overwritten by a shorter one is left
+      # with trailing bytes that PyPI rejects
+      - name: Collect wheels
+        run: |
+          mkdir wheelhouse
+          duplicates=$(find artifacts -name '*.whl' -exec basename {} \; | sort | uniq -d)
+          if [ -n "$duplicates" ]; then
+              echo "::error::Wheels built by more than one job: $duplicates"
+              exit 1
+          fi
+          find artifacts -name '*.whl' -exec cp {} wheelhouse/ \;
+          ls -l wheelhouse
+        shell: bash
 
       - name: Release wheels
         uses: softprops/action-gh-release@v3
