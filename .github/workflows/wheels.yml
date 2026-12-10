@@ -23,7 +23,9 @@ jobs:
         - [ubuntu-22.04, manylinux, aarch64]
         - [macos-15, macosx, arm64]
         - [windows-2022, win, AMD64]
-        - [windows-2022, win, ARM64]
+        # Native: on an x64 runner the build is not cross-compiled, and the
+        # "ARM64" job made an AMD64 wheel with the same name as the AMD64 one
+        - [windows-11-arm, win, ARM64]
         python: ["cp311", "cp312", "cp313", "cp314"]
       fail-fast: false
 
@@ -88,8 +90,22 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          path: wheelhouse
-          merge-multiple: true
+          path: artifacts
+
+      # Two jobs that build a wheel of the same name would overwrite each other
+      # in one folder, and a longer file overwritten by a shorter one is left
+      # with trailing bytes that PyPI rejects
+      - name: Collect wheels
+        run: |
+          mkdir wheelhouse
+          duplicates=$(find artifacts -name '*.whl' -exec basename {} \; | sort | uniq -d)
+          if [ -n "$duplicates" ]; then
+              echo "::error::Wheels built by more than one job: $duplicates"
+              exit 1
+          fi
+          find artifacts -name '*.whl' -exec cp {} wheelhouse/ \;
+          ls -l wheelhouse
+        shell: bash
 
       - name: Release wheels
         uses: softprops/action-gh-release@v3
