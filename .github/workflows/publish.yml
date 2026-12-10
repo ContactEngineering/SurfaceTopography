@@ -10,6 +10,11 @@ on:
 jobs:
   build:
     runs-on: ubuntu-26.04
+    permissions:
+      # Push the documentation to gh-pages
+      contents: write
+      # OIDC token for PyPI trusted publishing
+      id-token: write
 
     steps:
       - uses: actions/checkout@v7
@@ -42,6 +47,3 @@ jobs:
       - name: Publish package
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags')
         uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          user: __token__
-          password: ${{ secrets.PYPI_PASSWORD }}
