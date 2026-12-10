@@ -76,7 +76,11 @@ _controller_serial = F.get(
 # Processes applied to the image in WSxM after the measurement, as listed by
 # WSxM in the header (e.g. "Flatten Plus"). The separator between several
 # processes is not documented, so the entry is reported as a single step
-# that carries the text; only the flatten processes are named.
+# that carries the text; only the flatten processes are named. A field
+# without a value reports the entry with an undetermined history.
+_image_processes_field = F.get(
+    F.get(C.header, "General Info", {}), "Image processes", None
+)
 _image_processes = F.strip(
     F.get(F.get(C.header, "General Info", {}), "Image processes", "")
 )
@@ -98,7 +102,7 @@ _processing = P.processing_expr(
             ),
         ),
     ],
-    present=_image_processes != "",
+    present=_image_processes_field != None,  # noqa: E711
 )
 
 
