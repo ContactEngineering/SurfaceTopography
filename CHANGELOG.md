@@ -18,6 +18,14 @@ Change log for SurfaceTopography
 
 <!-- towncrier release notes start -->
 
+v1.30.0 (10Dec26)
+-----------------
+
+- ENH: Readers report whether the data in a file is raw, processed by the instrument or
+  processed in analysis software, with the processing steps the file records
+- CI: Binary wheels are published to PyPI and attached to the GitHub release again, now via
+  trusted publishing
+
 v1.29.1 (09Dec26)
 -----------------
 
