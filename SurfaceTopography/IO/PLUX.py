@@ -23,6 +23,7 @@
 #
 
 from ..Exceptions import FileFormatMismatch
+from . import processing as P
 from .binary import BinaryArray, XMLStructure, ZipContainer, ZipMemberLoop
 from .expr import C, F, Lit, Tup, V
 from .Reader import Check, DeclarativeReaderBase
@@ -38,6 +39,32 @@ _device = F.get(
     F.to_map(F.values_with_prefix(C.index.INFO, "ITEM_"), "NAME", "VALUE"),
     "Device",
     None,
+)
+
+
+# Whether the recipe applied its filter and form-removal terms ("filter and
+# terms" of the SensoSCAN acquisition software) to the measurement. Sensofar
+# does not document the recipe; the entry is mapped from its name. A "false"
+# does not show that the data is raw, because the recipe also contains
+# filters of the raw data (`RAW_FILTERING`, `RAW_TYPE`, `RAW_WIDTH` per
+# technique) whose codes are unknown; they are not mapped.
+_apply_filter_and_terms = F.get(
+    F.get(F.get(C, "recipe", Lit({})), "OPERATION_MODE", Lit({})),
+    "APPLY_FILTER_AND_TERMS",
+    None,
+)
+_processing = P.processing_expr(
+    [
+        (
+            _apply_filter_and_terms == "true",
+            P.step_expr(
+                P.OTHER,
+                P.APPLIED_BY_INSTRUMENT,
+                parameters={"operation": "filter and form removal terms"},
+            ),
+        ),
+    ],
+    present=_apply_filter_and_terms != None,  # noqa: E711
 )
 
 
@@ -117,6 +144,7 @@ metadata and binary data layers.
                     "name": _device,
                     "vendor": "Sensofar",
                 },
+                "processing": _processing,
                 "raw_metadata": {
                     "index": C.index,
                     "recipe": F.get(C, "recipe", None),

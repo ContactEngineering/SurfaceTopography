@@ -37,6 +37,7 @@ python_sources = [
     'OPDx.py',
     'PLU.py',
     'PLUX.py',
+    'processing.py',
     'PS.py',
     'QEP.py',
     'Reader.py',

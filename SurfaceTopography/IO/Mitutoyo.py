@@ -34,6 +34,7 @@ from ..Exceptions import MetadataAlreadyFixedByFile
 from ..NonuniformLineScan import NonuniformLineScan
 from ..Support.UnitConversion import get_unit_conversion_factor
 from ..UniformLineScanAndTopography import UniformLineScan
+from . import processing as P
 from .Reader import ChannelInfo, MagicMatch, ReaderBase
 
 R_metric_regex = re.compile(
@@ -180,6 +181,22 @@ latter are reported as metadata.
                 # non-English locales for the same file)
                 "acquisition_time": dateutil.parser.parse(_date_string, dayfirst=True),
                 "instrument": {"vendor": "Mitutoyo"},
+                # The exported profile is filtered by the instrument with the
+                # cutoff wavelength stated in the file
+                "processing": P.processing(
+                    [
+                        P.step(
+                            P.FILTER,
+                            P.APPLIED_BY_INSTRUMENT,
+                            parameters={
+                                "cutoff": {
+                                    "value": float(_cut_off_dict["value"]),
+                                    "unit": _cut_off_dict["unit"],
+                                }
+                            },
+                        )
+                    ]
+                ),
                 "raw_metadata": {
                     "roughness_metrics": _roughness_metrics_list,
                     "cut_off": _cut_off_dict,

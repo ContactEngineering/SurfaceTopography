@@ -29,6 +29,7 @@
 #
 
 from ..Exceptions import CorruptFile, FileFormatMismatch
+from . import processing as P
 from .binary import BinaryArray, BinaryStructure, RawBuffer, Validate
 from .expr import C, Cond, F, Tup, V
 from .Reader import CompoundLayout, DeclarativeReaderBase, If
@@ -43,6 +44,55 @@ _max_phase = Cond(
     C.header1.phase_res == 0,
     4096,
     Cond(C.header1.phase_res == 1, 32768, 131072),
+)
+
+
+def _positive(value):
+    # Scalar NaN is stored as None in the context
+    return Cond(value != None, value > 0, False)  # noqa: E711
+
+
+# Processing recorded in the header. The meanings are those of the
+# "MetroPro Data File Format" appendix of the MetroPro Reference Guide
+# (OMP-0347): `rem_tilt_bias` "indicates whether or not the tilt bias was
+# removed from the phase data"; `discon_filter` is "the degree to which
+# discontinuities were removed when DisconAction was filter" (0 to 100,
+# `discon_action` 1 is filter); `pre_connect_filter` is "the amount of
+# filtering done to wrapped phase data". `rem_fringes` concerns the intensity
+# data and the FDA prefilter "does not affect the final height data"; both
+# are ignored, as are `surface_filter` and `flash_phase_filter`, whose values
+# are not documented. Data saved from a MetroPro data window after analysis
+# carries no flag that distinguishes it from raw data, so the header never
+# shows that the data is raw.
+_processing = P.processing_expr(
+    [
+        (
+            C.header1.rem_tilt_bias != 0,
+            P.step_expr(P.TILT_REMOVAL, P.APPLIED_BY_INSTRUMENT),
+        ),
+        (
+            (C.header1.discon_action == 1) & _positive(C.header1.discon_filter),
+            P.step_expr(
+                P.FILTER,
+                P.APPLIED_BY_INSTRUMENT,
+                parameters={
+                    "type": "discontinuity",
+                    "strength_percent": C.header1.discon_filter,
+                },
+            ),
+        ),
+        (
+            _positive(C.header1.pre_connect_filter),
+            P.step_expr(
+                P.FILTER,
+                P.APPLIED_BY_INSTRUMENT,
+                parameters={
+                    "type": "pre-connect",
+                    "amount": C.header1.pre_connect_filter,
+                },
+            ),
+        ),
+    ]
 )
 
 
@@ -371,6 +421,7 @@ interferometers.
                         F.str(C.header1.sys_serial),
                     ),
                 },
+                "processing": _processing,
                 # The optional `header3` section is merged into the header
                 "raw_metadata": F.merge(
                     C.header1, F.get(C, "header3", {})

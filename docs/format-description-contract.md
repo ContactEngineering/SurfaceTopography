@@ -139,6 +139,10 @@ These follow Python semantics; C++ implementations *must* reproduce them:
   rather than an error. Ordering comparisons are defined for number–number and
   string–string (Unicode code point order) operands only.
 - `in` tests membership of a scalar in a list.
+- `+` on two sequences (lists or tuples) concatenates them, as in Python;
+  descriptions use it to build variable-length lists of `info` entries
+  (e.g. the steps of `processing`) from conditional one-element and empty
+  tuples.
 - Bitwise operators require integers (or booleans, treated as 0/1).
 - Arithmetic, comparison and bitwise operators applied to arrays operate
   elementwise with numpy broadcasting semantics; `getitem` follows

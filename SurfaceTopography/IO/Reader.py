@@ -189,7 +189,10 @@ class ChannelInfo:
             typically the same as unit. For non-height channels, this could
             be 'V', 'A', 'deg', etc.
         info : dict, optional
-            Meta data found in the file. (Default: {})
+            Meta data found in the file, validated by
+            :class:`SurfaceTopography.Metadata.InfoModel`. Normalized keys
+            are `acquisition_time`, `instrument` and `processing` (see
+            :mod:`SurfaceTopography.IO.processing`). (Default: {})
         tags : dict, optional
             Additional meta data required internally by the reader
         """

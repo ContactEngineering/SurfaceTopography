@@ -27,6 +27,7 @@
 #
 
 from ..Exceptions import CorruptFile, FileFormatMismatch
+from . import processing as P
 from .binary import BinaryArray, TextHeader, TextLine
 from .expr import C, Cond, DictExpr, F, Lit, Tup, V
 from .Reader import Check, CompoundLayout, DeclarativeReaderBase
@@ -69,6 +70,39 @@ _acquisition_time = F.get(C.header["General Info"], "Acquisition time", None)
 # Serial number of the Nanotec Dulcinea controller, if the file has one
 _controller_serial = F.get(
     F.get(C.header, "Miscellaneous", {}), "Dulcinea serial number", None
+)
+
+
+# Processes applied to the image in WSxM after the measurement, as listed by
+# WSxM in the header (e.g. "Flatten Plus"). The separator between several
+# processes is not documented, so the entry is reported as a single step
+# that carries the text; only the flatten processes are named. A field
+# without a value reports the entry with an undetermined history.
+_image_processes_field = F.get(
+    F.get(C.header, "General Info", {}), "Image processes", None
+)
+_image_processes = F.strip(
+    F.get(F.get(C.header, "General Info", {}), "Image processes", "")
+)
+_processing = P.processing_expr(
+    [
+        (
+            _image_processes != "",
+            DictExpr(
+                {
+                    "name": Cond(
+                        _image_processes.isin("Flatten", "Flatten Plus"),
+                        P.FLATTENING,
+                        P.OTHER,
+                    ),
+                    "applied_by": P.APPLIED_BY_SOFTWARE,
+                    "software": "WSxM",
+                    "parameters": DictExpr({"operation": _image_processes}),
+                }
+            ),
+        ),
+    ],
+    present=_image_processes_field != None,  # noqa: E711
 )
 
 
@@ -177,6 +211,7 @@ microscopy available at http://www.wsxm.eu/.
                     DictExpr({"serial": _controller_serial}),
                     None,
                 ),
+                "processing": _processing,
                 "raw_metadata": C.header,
             },
             "data": C.data,

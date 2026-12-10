@@ -40,6 +40,7 @@ from ..Exceptions import (
 )
 from ..Support.UnitConversion import get_unit_conversion_factor, mangle_length_unit_utf8
 from ..UniformLineScanAndTopography import Topography, UniformLineScan
+from . import processing as P
 from .common import OpenFromAny, check_stream_size
 from .Reader import ChannelInfo, ReaderBase
 
@@ -231,7 +232,36 @@ stylus profilometers.
         except KeyError:
             pass
 
+        processing = self._processing()
+        if processing is not None:
+            info["processing"] = processing
+
         return info
+
+    def _processing(self):
+        """
+        Processing recorded in the measurement settings. Bruker does not
+        document these entries; they are mapped from their names, as settings
+        of the measurement that the instrument applied to the data: a
+        low-pass filter (stylus profilers) and the subtraction of a reference
+        measurement (optical profilers). The settings differ between
+        instrument types, so the absence of steps does not show that the
+        data is raw.
+        """
+        settings = "/MetaData/MeasurementSettings/"
+        low_pass = self.manifest.get(settings + "ApplyLowPassFilter")
+        reference = self.manifest.get(settings + "SubtractReference")
+        if low_pass is None and reference is None:
+            return None
+        steps = []
+        if low_pass is True:
+            parameters = {"type": "low-pass"}
+            if self.manifest.get(settings + "IsLowPassFilterGaussian") is True:
+                parameters["kernel"] = "gaussian"
+            steps.append(P.step(P.FILTER, P.APPLIED_BY_INSTRUMENT, parameters=parameters))
+        if reference is True:
+            steps.append(P.step(P.REFERENCE_SUBTRACTION, P.APPLIED_BY_INSTRUMENT))
+        return P.processing(steps)
 
     def read_linescan_channel_infos(self, channel_index):
         """

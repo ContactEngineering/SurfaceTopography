@@ -27,6 +27,7 @@
 #
 
 from ..Exceptions import CorruptFile, FileFormatMismatch, UnsupportedFormatFeature
+from . import processing as P
 from .binary import BinaryArray, BinaryStructure, TLVContainer, Validate
 from .expr import C, Cond, DictExpr, F, Tup, V
 from .Reader import CompoundLayout, DeclarativeReaderBase, For, If, SizedChunk, Skip
@@ -783,6 +784,57 @@ _physical_sizes = Tup(
     C.blocks["0x67"].physical_size_y,
 )
 
+# Block 0x0090 holds the settings of the automatic filtering of the
+# measurement data ("Automatic data filtering" in Gwyddion's `microprof.c`):
+# despiking, a measurement filter and a tip simulation, each with a flag that
+# tells whether it was applied. The codes of `filter_meas_type` and the unit
+# of `filter_meas_param` are not documented and are reported as found. The
+# flags of blocks 0x009C and 0x009D (despike, interpolate, subtract sinus)
+# belong to the display setup and do not describe the stored data.
+_filtering = F.get(C.blocks, "0x90", None)
+_processing = P.processing_expr(
+    [
+        (
+            _filtering.despike_do_it != 0,
+            P.step_expr(
+                P.FILTER,
+                P.APPLIED_BY_INSTRUMENT,
+                parameters={
+                    "type": "despike",
+                    "threshold": _filtering.despike_threshold,
+                },
+            ),
+        ),
+        (
+            _filtering.filter_meas_do_it != 0,
+            P.step_expr(
+                P.FILTER,
+                P.APPLIED_BY_INSTRUMENT,
+                parameters={
+                    "type_code": _filtering.filter_meas_type,
+                    "parameter": _filtering.filter_meas_param,
+                },
+            ),
+        ),
+        (
+            _filtering.tip_simul_do_it != 0,
+            P.step_expr(
+                P.OTHER,
+                P.APPLIED_BY_INSTRUMENT,
+                parameters={
+                    "operation": "tip simulation",
+                    "angle": _filtering.tip_simul_angle,
+                    "radius": _filtering.tip_simul_radius,
+                },
+            ),
+        ),
+    ],
+    raw=(_filtering.despike_do_it == 0)
+    & (_filtering.filter_meas_do_it == 0)
+    & (_filtering.tip_simul_do_it == 0),
+    present=_filtering != None,  # noqa: E711
+)
+
 _info = {
     "instrument": {
         "vendor": "FRT",
@@ -790,6 +842,7 @@ _info = {
         "serial": F.get(F.get(C.blocks, "0x8e", {}), "serial_number", None),
     },
     "acquisition_time": _acquisition_time,
+    "processing": _processing,
     # The lazy height data handles are not metadata
     "raw_metadata": F.omit(
         F.omit(C.blocks, hex(_TOPOGRAPHY_TAG)), hex(_MULTI_IMAGE_TAG)
