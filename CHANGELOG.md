@@ -18,6 +18,14 @@ Change log for SurfaceTopography
 
 <!-- towncrier release notes start -->
 
+v1.30.1 (10Dec26)
+-----------------
+
+- BUILD: Wheels for Windows on ARM64 are published; until now the ARM64 build produced AMD64
+  wheels
+- CI: All wheels are published to PyPI again; the upload of 1.30.0 stopped early, and it has
+  no wheels for Python 3.13 and 3.14, nor for Windows on Python 3.12
+
 v1.30.0 (10Dec26)
 -----------------
 
