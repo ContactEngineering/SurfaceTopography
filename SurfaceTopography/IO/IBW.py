@@ -438,7 +438,6 @@ on the physical size of the topography map as well as its units.
 
         _info = channel.info.copy()
         _info.update(info)
-        _info.update({'instrument': channel.info['instrument']})
 
         if self._dim == 2:
             if wave_data.ndim == 3:
