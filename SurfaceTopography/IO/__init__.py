@@ -388,7 +388,8 @@ def open_topography(fobj, format=None, communicator=None):
         return _instantiate_reader(reader, fobj, communicator)
 
 
-def read_topography(fn, format=None, communicator=None, **kwargs):
+def read_topography(fn, format=None, communicator=None,
+                    prefer_file_metadata=False, **kwargs):
     r"""
     Read a topography from a file. If there are multiple data channels in
     the file, the default channel is returned unless a channel is selected.
@@ -399,15 +400,25 @@ def read_topography(fn, format=None, communicator=None, **kwargs):
 
     Parameters
     ----------
-    fn : str, file-like object or callable
-        Path of the file, a (binary) file-like object or a callable that
-        returns a file-like object when called.
+    fn : str, file-like object, callable or reader
+        Path of the file, a (binary) file-like object, a callable that
+        returns a file-like object when called, or a reader returned by
+        `open_topography`. A reader is read from and left open; `format`
+        and `communicator` cannot be given with it.
     format : str, optional
         Format identifier. (Default: None, which means the format is
         detected from the file contents)
     communicator : mpi4py or NuMPI communicator object, optional
         MPI communicator handling inter-process communication.
         (Default: None)
+    prefer_file_metadata : bool, optional
+        If True, `physical_sizes`, `unit` and `height_scale_factor` are
+        fallbacks: each is used only if the channel does not define it, and
+        is ignored otherwise instead of raising
+        `MetadataAlreadyFixedByFile`. `physical_sizes` is also ignored for
+        nonuniform data, whose size follows from its positions. This reads
+        a file with metadata that was entered once, for whatever the file
+        lacked, and stored alongside it. (Default: False)
     channel_index : int, optional
         Index of the channel to load in the list `reader.channels`.
         (Default: None, which loads the default channel)
@@ -447,9 +458,31 @@ def read_topography(fn, format=None, communicator=None, **kwargs):
     ------
     MetadataAlreadyFixedByFile
         Raised if `physical_sizes`, `unit` or `height_scale_factor` are
-        given although they are already defined in the file.
+        given although they are already defined in the file, unless
+        `prefer_file_metadata` is True.
     """
+    if isinstance(fn, ReaderBase):
+        if format is not None or communicator is not None:
+            raise ValueError(
+                "`format` and `communicator` cannot be given with a reader; "
+                "they are fixed when the file is opened.")
+        return _read_from_reader(fn, prefer_file_metadata, kwargs)
     with open_topography(fn, format=format,
                          communicator=communicator) as reader:
-        t = reader.topography(**kwargs)
-    return t
+        return _read_from_reader(reader, prefer_file_metadata, kwargs)
+
+
+def _read_from_reader(reader, prefer_file_metadata, kwargs):
+    if prefer_file_metadata:
+        channel_index = kwargs.get("channel_index")
+        channel = (reader.default_channel if channel_index is None
+                   else reader.channels[channel_index])
+        # The channels report exactly the metadata the file fixes
+        if (channel.physical_sizes is not None
+                or channel.is_uniform is False):
+            kwargs.pop("physical_sizes", None)
+        if channel.unit is not None:
+            kwargs.pop("unit", None)
+        if channel.height_scale_factor is not None:
+            kwargs.pop("height_scale_factor", None)
+    return reader.topography(**kwargs)

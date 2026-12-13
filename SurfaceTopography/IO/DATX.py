@@ -243,7 +243,6 @@ the topography map, its units and undefined data points.
 
         _info = self.channels[channel_index].info.copy()
         _info.update(info)
-        _info.update({'instrument': self.channels[channel_index].info['instrument']})
 
         fobj = self._fobj
         if callable(fobj):

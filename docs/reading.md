@@ -171,11 +171,14 @@ reader.topography(channel_index=None, physical_sizes=None,
                   periodic=None, subdomain_locations=None,
                   nb_subdomain_grid_pts=None)
 
-read_topography(fn, format=None, communicator=None, **kwargs)
+read_topography(fn, format=None, communicator=None,
+                prefer_file_metadata=False, **kwargs)
 ```
 
 `read_topography` opens the file, calls `reader.topography(**kwargs)` and
-closes the file. Depending on the file contents, the result is a `Topography`,
+closes the file. It also accepts a reader returned by `open_topography`, which
+it reads from and leaves open; `format` and `communicator` cannot be given
+then. Depending on the file contents, the result is a `Topography`,
 a `UniformLineScan` or a `NonuniformLineScan` (see
 [topographies](topographies.md)).
 
@@ -186,7 +189,7 @@ a `UniformLineScan` or a `NonuniformLineScan` (see
 | `physical_sizes` | $(L_x, L_y)$ or $L$ |
 | `unit` | length unit of lateral sizes and heights, e.g. `"µm"` |
 | `height_scale_factor` | factor by which the stored values are multiplied |
-| `info` | dictionary merged into the metadata read from the file |
+| `info` | dictionary merged into the metadata read from the file; its entries win |
 | `periodic` | whether the topography is one period of a periodic surface |
 
 Metadata that is stored in the file is fixed: passing `physical_sizes`, `unit`
@@ -194,7 +197,12 @@ or `height_scale_factor` for a channel that has it raises
 `MetadataAlreadyFixedByFile`. Metadata that is not stored in the file must be
 passed; a missing physical size raises `ValueError`. Inspect the
 `ChannelInfo` (`physical_sizes`, `unit`, `height_scale_factor` are `None` when
-missing) to decide which arguments to pass.
+missing) to decide which arguments to pass, or pass
+`prefer_file_metadata=True` to `read_topography`: `physical_sizes`, `unit` and
+`height_scale_factor` are then fallbacks, used only where the channel lacks
+them and ignored otherwise. `physical_sizes` is also ignored for nonuniform
+data, whose size follows from its positions. This reads a file whose missing
+metadata was entered once and stored alongside it.
 
 ```python
 topography = read_topography("example-2d.npy", physical_sizes=(10.0, 10.0),

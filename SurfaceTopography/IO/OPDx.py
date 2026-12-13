@@ -149,8 +149,7 @@ stylus profilometers.
         if height_scale_factor is not None:
             raise MetadataAlreadyFixedByFile("height_scale_factor")
 
-        info = info.copy()
-        info.update(channel_info.info)
+        info = {**channel_info.info, **info}
 
         if channel_info.dim == 1:
             position, length = self.manifest[f"{prefix}/Array"]
