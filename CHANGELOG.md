@@ -18,6 +18,16 @@ Change log for SurfaceTopography
 
 <!-- towncrier release notes start -->
 
+v1.31.0 (13Dec26)
+-----------------
+
+- ENH: `read_topography` accepts an opened reader, and with `prefer_file_metadata=True` uses
+  sizes, unit and height scale only where the file lacks them
+- BUG: The DATX, IBW and OPDx readers let the instrument given in `info` replace the one in
+  the file, like the other readers
+- CI: One workflow publishes both the wheels and the source package, so PyPI no longer
+  reports the release files as having inconsistent provenance
+
 v1.30.1 (10Dec26)
 -----------------
 
