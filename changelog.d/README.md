@@ -69,6 +69,13 @@ That writes the `v1.28.1 (DDMonYY)` section at the top of `CHANGELOG.md` and
 `git rm`s the fragments. Commit, open the release PR, and tag the merge commit
 `1.28.1`: the package takes its version from the tag.
 
+Pushing the tag creates the [release page](../../../releases) on GitHub, titled
+`v1.28.1`, with that section as its notes (the `Release` workflow,
+`.github/workflows/release.yml`, and `.github/release_notes.py`). The workflow
+fails if `CHANGELOG.md` at the tag has no section for the version, so tag only
+after the release PR is merged. The wheels and the source package are added to
+the page once `wheels.yml` has built them. Check that the page is there.
+
 ## Checks
 
 The `Changelog fragment` check fails a PR into `main` that adds no fragment or
