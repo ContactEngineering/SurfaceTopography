@@ -487,3 +487,36 @@ def test_partially_reliable_data_container(file_format_examples):
     # This should now raise a NoReliableDataError
     with pytest.raises(NoReliableDataError):
         c.power_spectrum(unit="um")
+
+
+def test_container_scale_dependent_statistical_property_unreliable():
+    # A tip radius so large that no scale of the topography is reliable
+    nx, ny = 64, 64
+    t = Topography(
+        np.random.default_rng(0).standard_normal((nx, ny)),
+        (1.0, 1.0),
+        unit="um",
+        info=dict(
+            instrument={
+                "name": "Bla",
+                "type": "contact-based",
+                "parameters": {"tip_radius": {"unit": "m", "value": 1.0}},
+            }
+        ),
+    )
+    c = InMemorySurfaceContainer([t])
+
+    with pytest.raises(NoReliableDataError):
+        c.scale_dependent_statistical_property(
+            lambda x, y=None: np.mean(x * x), n=1, unit="um"
+        )
+
+    # With `reliable=False`, the container computes on all scales, like the
+    # topography it holds
+    distances, values = c.scale_dependent_statistical_property(
+        lambda x, y=None: np.mean(x * x), n=1, unit="um", reliable=False
+    )
+    t_distances, t_values = t.scale_dependent_statistical_property(
+        lambda x, y=None: np.mean(x * x), n=1, distance=distances, reliable=False
+    )
+    np.testing.assert_allclose(values, t_values)
