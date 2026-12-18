@@ -37,7 +37,7 @@ import numpy as np
 from ..Exceptions import CorruptFile, FileFormatMismatch
 from .common import check_stream_size
 from .expr import Expr
-from .limits import open_zip
+from .limits import max_decompressed_size, open_zip, zlib_decompress
 
 
 class ValidationError(CorruptFile):
@@ -1716,7 +1716,9 @@ class ZlibBlockChain(LayoutWithNameBase):
                 # Sanity check on compressed size
                 if 0 < comp_size < 10000000:
                     try:
-                        decompressed = zlib.decompress(data[i:i + comp_size])
+                        decompressed = zlib_decompress(
+                            data[i:i + comp_size], max_decompressed_size()
+                        )
                         if len(decompressed) >= self._min_decompressed_size:
                             return i
                     except zlib.error:
@@ -1744,6 +1746,8 @@ class ZlibBlockChain(LayoutWithNameBase):
         if first_zlib is None:
             return []
 
+        # All blocks together may decompress to at most this many bytes
+        remaining = max_decompressed_size()
         blocks = []
         pos = first_zlib - self._prefix_size  # Start at first prefix
 
@@ -1764,9 +1768,10 @@ class ZlibBlockChain(LayoutWithNameBase):
             # Decompress block
             zlib_start = pos + self._prefix_size
             try:
-                decompressed = zlib.decompress(
-                    data[zlib_start:zlib_start + comp_size]
+                decompressed = zlib_decompress(
+                    data[zlib_start:zlib_start + comp_size], remaining
                 )
+                remaining -= len(decompressed)
                 blocks.append({
                     'elem_offset': elem_offset,
                     'elem_per_block': elem_per_block,

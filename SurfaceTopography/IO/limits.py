@@ -27,8 +27,10 @@ Limits on what a measurement file may decompress to.
 A small file can decompress to gigabytes. Archives opened with `open_zip` are
 checked before anything is decompressed, against the uncompressed sizes they
 declare, and every member stream decompresses in bounded pieces and counts
-what it decompresses against a budget per archive. A file over a limit fails
-with `DecompressionLimitExceeded` instead of exhausting memory.
+what it decompresses against a budget per archive. Compressed streams inside
+files (`zstd_stream`, `zlib_decompress`) stop at a limit of their own. A file
+over a limit fails with `DecompressionLimitExceeded` instead of exhausting
+memory.
 
 Each setting has a default and can be set with an environment variable, read
 when an archive is opened:
@@ -41,6 +43,9 @@ when an archive is opened:
     together, in bytes, and the most a reader may decompress from one opened
     archive, counting members read more than once each time. (Default:
     5 GiB)
+``SURFACETOPOGRAPHY_MAX_DECOMPRESSED_SIZE``
+    Largest size, in bytes, that a compressed stream inside a file (zstd or
+    zlib, e.g. in ZON or MNT files) may decompress to. (Default: 5 GiB)
 ``SURFACETOPOGRAPHY_ALLOW_ZIP_BZIP2_LZMA``
     Set to ``1`` to read archive members compressed with bzip2 or LZMA.
     Some Python versions decompress such members whole, whatever is read
@@ -55,6 +60,7 @@ import io
 import os
 import re
 import zipfile
+import zlib
 
 from ..Exceptions import DecompressionLimitExceeded, UnsupportedFormatFeature
 
@@ -62,6 +68,7 @@ _GiB = 1024**3
 
 DEFAULT_MAX_MEMBER_SIZE = 5 * _GiB
 DEFAULT_MAX_ARCHIVE_SIZE = 5 * _GiB
+DEFAULT_MAX_DECOMPRESSED_SIZE = 5 * _GiB
 
 # Most a member stream asks zipfile to decompress at a time
 CHUNK_SIZE = 1024**2
@@ -99,6 +106,11 @@ def max_archive_size():
     return _setting("MAX_ARCHIVE_SIZE", DEFAULT_MAX_ARCHIVE_SIZE)
 
 
+def max_decompressed_size():
+    """Most a compressed stream inside a file may decompress to, in bytes."""
+    return _setting("MAX_DECOMPRESSED_SIZE", DEFAULT_MAX_DECOMPRESSED_SIZE)
+
+
 def allowed_zip_methods():
     """Compression methods of archive members that may be read."""
     if _setting("ALLOW_ZIP_BZIP2_LZMA", 0):
@@ -107,33 +119,35 @@ def allowed_zip_methods():
 
 
 class _Budget:
-    """Bytes a reader may still decompress from one opened archive."""
+    """Bytes a reader may still decompress from one archive or stream."""
 
-    def __init__(self, limit):
+    def __init__(self, limit, what="the archive"):
         self._limit = limit
+        self._what = what
         self._used = 0
 
     def charge(self, nb_bytes):
         self._used += nb_bytes
         if self._used > self._limit:
             raise DecompressionLimitExceeded(
-                f"Reading the archive decompresses more than the limit of "
+                f"Reading {self._what} decompresses more than the limit of "
                 f"{self._limit} bytes."
             )
 
 
-class _BoundedMember(io.BufferedIOBase):
+class _BoundedStream(io.BufferedIOBase):
     """
-    Stream of an archive member that asks `zipfile` for at most
-    `CHUNK_SIZE` bytes at a time and charges every byte it returns, and
-    every byte a seek decompresses, to the archive's budget.
+    Decompressing stream (an archive member or a zstd stream) that asks the
+    underlying stream for at most `CHUNK_SIZE` bytes at a time and charges
+    every byte it returns, and every byte a seek decompresses, to a budget.
 
-    Reading a member in one call lets `zipfile` decompress up to 1 GiB
-    before cutting the data to the size the member declares; reading in
-    pieces bounds that by the piece.
+    Reading an archive member in one call lets `zipfile` decompress up to
+    1 GiB before cutting the data to the size the member declares; reading
+    in pieces bounds that by the piece. `size` is the size of the
+    decompressed data, if known.
     """
 
-    def __init__(self, member, size, budget):
+    def __init__(self, member, budget, size=None):
         super().__init__()
         self._member = member
         self._size = size
@@ -159,7 +173,7 @@ class _BoundedMember(io.BufferedIOBase):
 
     def read(self, size=-1):
         if size is None or size < 0:
-            size = self._size
+            size = float("inf") if self._size is None else self._size
         pieces = []
         while size > 0:
             piece = self._read_piece(size)
@@ -199,10 +213,20 @@ class _BoundedMember(io.BufferedIOBase):
             target = offset
         elif whence == io.SEEK_CUR:
             target = position + offset
-        elif whence == io.SEEK_END:
+        elif whence == io.SEEK_END and self._size is not None:
             target = self._size + offset
         else:
-            raise ValueError(f"Invalid value {whence!r} of whence.")
+            # Not supported by the underlying stream, which raises
+            return self._member.seek(offset, whence)
+        if self._size is None:
+            if target < position:
+                # Not supported by the underlying stream, which raises
+                return self._member.seek(offset, whence)
+            # Seek forwards by reading, so that the budget stops it
+            while self._member.tell() < target:
+                if not self._read_piece(target - self._member.tell()):
+                    break
+            return self._member.tell()
         target = max(0, min(target, self._size))
         self._budget.charge(target - position if target >= position else target)
         return self._member.seek(offset, whence)
@@ -232,7 +256,7 @@ class _LimitedZipFile(zipfile.ZipFile):
                 f"read."
             )
         member = super().open(info, mode, pwd)
-        return _BoundedMember(member, info.file_size, self._budget)
+        return _BoundedStream(member, self._budget, info.file_size)
 
 
 def check_zip_limits(zip_file, member_limit=None, archive_limit=None):
@@ -285,3 +309,40 @@ def open_zip(fobj):
         raise
     zip_file._set_limits(_Budget(archive_limit), methods)
     return zip_file
+
+
+def zstd_stream(stream_obj):
+    """
+    Stream of the zstd-compressed data in `stream_obj`, which stops with
+    `DecompressionLimitExceeded` when more than `max_decompressed_size()`
+    bytes have been read from it.
+    """
+    import zstandard
+
+    return _BoundedStream(
+        zstandard.ZstdDecompressor().stream_reader(stream_obj),
+        _Budget(max_decompressed_size(), "the compressed stream"),
+    )
+
+
+def zlib_decompress(data, limit=None):
+    """
+    `zlib.decompress(data)`, but raising `DecompressionLimitExceeded`
+    instead of decompressing more than `limit` bytes (default:
+    `max_decompressed_size()`). As `zlib.decompress`, raises `zlib.error`
+    for an incomplete stream and ignores data after the end of the stream.
+    """
+    if limit is None:
+        limit = max_decompressed_size()
+    decompressor = zlib.decompressobj()
+    decompressed = decompressor.decompress(data, limit + 1)
+    if len(decompressed) > limit:
+        raise DecompressionLimitExceeded(
+            f"A compressed stream in the file decompresses to more than the "
+            f"limit of {limit} bytes."
+        )
+    if not decompressor.eof:
+        raise zlib.error(
+            "Error -5 while decompressing data: incomplete or truncated stream"
+        )
+    return decompressed

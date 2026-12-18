@@ -34,6 +34,7 @@ import os
 import struct
 import tracemalloc
 import zipfile
+import zlib
 
 import numpy as np
 import pytest
@@ -47,6 +48,7 @@ from SurfaceTopography.Container.IO import (
     read_container,
 )
 from SurfaceTopography.Exceptions import (
+    CorruptFile,
     DecompressionLimitExceeded,
     UnsupportedFormatFeature,
 )
@@ -57,7 +59,14 @@ from SurfaceTopography.IO import (
     QEPReader,
     X3PReader,
 )
-from SurfaceTopography.IO.limits import LimitSettingError, open_zip
+from SurfaceTopography.IO.binary import ZlibBlockChain
+from SurfaceTopography.IO.expr import _FUNCTIONS as FUNCTIONS
+from SurfaceTopography.IO.limits import (
+    LimitSettingError,
+    open_zip,
+    zlib_decompress,
+)
+from SurfaceTopography.IO.MNT import _decode_block_array
 
 from .test_zag import build_zag
 
@@ -378,3 +387,156 @@ def test_container_checks_when_reading_a_measurement(container,
     _limit_below_largest_member(monkeypatch, path)
     with pytest.raises(DecompressionLimitExceeded, match="member"):
         opened[0]
+
+
+#
+# Compressed streams inside files
+#
+
+def test_zlib_decompress_matches_zlib():
+    data = os.urandom(5000)
+    compressed = zlib.compress(data)
+    assert zlib_decompress(compressed) == data
+    # Data after the end of the stream is ignored, as by zlib.decompress
+    assert zlib_decompress(compressed + b"garbage") == data
+    for broken in (compressed[:-5], b""):
+        with pytest.raises(zlib.error, match="truncated"):
+            zlib.decompress(broken)
+        with pytest.raises(zlib.error, match="truncated"):
+            zlib_decompress(broken)
+
+
+def test_zlib_reader_stops_at_the_limit(monkeypatch):
+    monkeypatch.setenv("SURFACETOPOGRAPHY_MAX_DECOMPRESSED_SIZE", str(MiB))
+    zlib_reader = FUNCTIONS["zlib_reader"]
+    assert zlib_reader(io.BytesIO(zlib.compress(bytes(MiB)))).read() == \
+        bytes(MiB)
+    compressed = zlib.compress(bytes(64 * MiB))
+
+    def attempt():
+        with pytest.raises(DecompressionLimitExceeded, match="limit"):
+            zlib_reader(io.BytesIO(compressed)).read()
+
+    assert _peak_allocation(attempt) < 8 * MiB
+
+
+@pytest.mark.parametrize("read", [
+    lambda stream: stream.read(),
+    lambda stream: stream.read(64 * MiB),
+    lambda stream: stream.seek(64 * MiB),
+], ids=["read()", "read(n)", "seek"])
+def test_zstd_reader_stops_at_the_limit(monkeypatch, read):
+    zstandard = pytest.importorskip("zstandard")
+    monkeypatch.setenv("SURFACETOPOGRAPHY_MAX_DECOMPRESSED_SIZE", str(MiB))
+    zstd_reader = FUNCTIONS["zstd_reader"]
+    compressed = zstandard.ZstdCompressor().compress(bytes(64 * MiB))
+
+    def attempt():
+        with pytest.raises(DecompressionLimitExceeded, match="limit"):
+            read(zstd_reader(io.BytesIO(compressed)))
+
+    assert _peak_allocation(attempt) < 8 * MiB
+
+
+def test_zstd_reader_reads_like_the_original():
+    zstandard = pytest.importorskip("zstandard")
+    data = os.urandom(3 * MiB + 17)
+    stream = FUNCTIONS["zstd_reader"](
+        io.BytesIO(zstandard.ZstdCompressor().compress(data)))
+    assert stream.read(10) == data[:10]
+    stream.seek(MiB)
+    assert stream.tell() == MiB
+    assert stream.read() == data[MiB:]
+
+
+def _block_chain(blocks):
+    """Data of a `ZlibBlockChain`: per block, a `<QII` prefix (element
+    offset, elements per block, compressed size) and the zlib stream."""
+    data = b""
+    for offset, block in enumerate(blocks):
+        compressed = zlib.compress(block)
+        data += struct.pack("<QII", offset, len(block), len(compressed))
+        data += compressed
+    return data
+
+
+def test_zlib_block_chain_stops_at_the_limit(monkeypatch):
+    monkeypatch.setenv("SURFACETOPOGRAPHY_MAX_DECOMPRESSED_SIZE",
+                       str(3 * MiB))
+    chain = ZlibBlockChain("blocks")
+    blocks = chain.from_stream(io.BytesIO(_block_chain([bytes(MiB)] * 3)),
+                               {})["blocks"]
+    assert [len(block["data"]) for block in blocks] == [MiB] * 3
+    # One block more than the limit, counted over all blocks
+    with pytest.raises(DecompressionLimitExceeded, match="limit"):
+        chain.from_stream(io.BytesIO(_block_chain([bytes(MiB)] * 4)), {})
+    # A single block far beyond the limit
+    data = _block_chain([bytes(64 * MiB)])
+
+    def attempt():
+        with pytest.raises(DecompressionLimitExceeded, match="limit"):
+            chain.from_stream(io.BytesIO(data), {})
+
+    assert _peak_allocation(attempt) < 16 * MiB
+
+
+def _mnt_array(nb_bytes, blocks):
+    """Data of an MNT block array: its size in bytes, then per block its
+    element offset and length (8-byte elements), its compressed size and
+    the zlib stream."""
+    data = struct.pack("<Q", nb_bytes)
+    for offset, nb_elements, block in blocks:
+        compressed = zlib.compress(block)
+        data += struct.pack("<QII", offset, nb_elements, len(compressed))
+        data += compressed
+    return data
+
+
+def test_mnt_array_reads_within_limits():
+    block = os.urandom(800)
+    buffer, element_size = _decode_block_array(
+        _mnt_array(1600, [(0, 100, block), (100, 100, block)]), 200)
+    assert element_size == 8 and bytes(buffer) == block + block
+
+
+def test_mnt_array_refuses_declared_size_over_limit(monkeypatch):
+    # The array is allocated at the size its header declares
+    monkeypatch.setenv("SURFACETOPOGRAPHY_MAX_DECOMPRESSED_SIZE", str(MiB))
+    with pytest.raises(DecompressionLimitExceeded, match="limit"):
+        _decode_block_array(_mnt_array(16 * MiB, []), 2 * MiB)
+
+
+def test_mnt_block_decompresses_no_further_than_it_declares():
+    # The block declares 100 elements, but decompresses to 64 MiB
+    data = _mnt_array(800, [(0, 100, bytes(64 * MiB))])
+
+    def attempt():
+        with pytest.raises(CorruptFile, match="Inconsistent block"):
+            _decode_block_array(data, 100)
+
+    assert _peak_allocation(attempt) < 8 * MiB
+
+
+#
+# MNT blocks that do not fit their array
+#
+
+def test_mnt_block_declaring_more_elements_than_its_array():
+    # The array has one element, the block declares 2**32 - 1 and
+    # decompresses to 64 MiB
+    data = struct.pack("<Q", 8)
+    compressed = zlib.compress(bytes(64 * MiB))
+    data += struct.pack("<QII", 0, 2**32 - 1, len(compressed)) + compressed
+
+    def attempt():
+        with pytest.raises(CorruptFile, match="Inconsistent block"):
+            _decode_block_array(data, 1)
+
+    assert _peak_allocation(attempt) < 8 * MiB
+
+
+def test_mnt_block_larger_than_it_declares_is_corrupt():
+    # Not over a limit, just inconsistent
+    data = _mnt_array(1600, [(0, 100, os.urandom(808))])
+    with pytest.raises(CorruptFile, match="Inconsistent block"):
+        _decode_block_array(data, 200)

@@ -66,14 +66,18 @@ are skipped.
 """
 
 import struct
-import zlib
 from io import BytesIO
 
 import defusedxml.ElementTree as ElementTree
 import numpy as np
 import olefile
 
-from ..Exceptions import CorruptFile, FileFormatMismatch, MetadataAlreadyFixedByFile
+from ..Exceptions import (
+    CorruptFile,
+    DecompressionLimitExceeded,
+    FileFormatMismatch,
+    MetadataAlreadyFixedByFile,
+)
 from ..Support.UnitConversion import (
     get_unit_conversion_factor,
     is_length_unit,
@@ -82,6 +86,7 @@ from ..Support.UnitConversion import (
 from ..UniformLineScanAndTopography import Topography
 from .binary import RawBuffer, TLVContainer
 from .common import OpenFromAny
+from .limits import max_decompressed_size, zlib_decompress
 from .Reader import ChannelInfo, ReaderBase, Skip
 
 # Class numbers of document objects
@@ -223,6 +228,12 @@ def _decode_block_array(data, count):
             f"its number of elements ({count})."
         )
     element_size = nb_bytes // count
+    limit = max_decompressed_size()
+    if nb_bytes > limit:
+        raise DecompressionLimitExceeded(
+            f"MNT data array of {nb_bytes} bytes is larger than the limit of "
+            f"{limit} bytes."
+        )
     buffer = bytearray(nb_bytes)
     nb_decompressed = 0
     pos = 8
@@ -231,10 +242,18 @@ def _decode_block_array(data, count):
             raise CorruptFile("Truncated block header in MNT data array.")
         offset, nb_elements, compressed_size = struct.unpack_from("<QII", data, pos)
         pos += 16
-        block = zlib.decompress(data[pos:pos + compressed_size])
-        pos += compressed_size
         start = offset * element_size
-        if len(block) != nb_elements * element_size or start + len(block) > nb_bytes:
+        block_size = nb_elements * element_size
+        # The block must fit the array, and decompress to the size it
+        # declares; it is not decompressed beyond
+        if start + block_size > nb_bytes:
+            raise CorruptFile("Inconsistent block in MNT data array.")
+        try:
+            block = zlib_decompress(data[pos:pos + compressed_size], block_size)
+        except DecompressionLimitExceeded:
+            raise CorruptFile("Inconsistent block in MNT data array.") from None
+        pos += compressed_size
+        if len(block) != block_size:
             raise CorruptFile("Inconsistent block in MNT data array.")
         buffer[start:start + len(block)] = block
         nb_decompressed += len(block)
