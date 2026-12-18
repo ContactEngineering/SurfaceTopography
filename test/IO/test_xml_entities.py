@@ -38,7 +38,7 @@ import pytest
 
 from SurfaceTopography.Container.IO import ZAGReader, read_container
 from SurfaceTopography.Exceptions import ForbiddenXMLFeature
-from SurfaceTopography.IO import MNTReader, X3PReader, open_topography
+from SurfaceTopography.IO import MitutoyoReader, MNTReader, X3PReader, open_topography
 from SurfaceTopography.IO.binary import XMLStructure
 from SurfaceTopography.IO.common import parse_xml_dict, parse_xml_element
 from SurfaceTopography.IO.expr import _FUNCTIONS
@@ -181,3 +181,44 @@ def test_escapes_without_a_dtd_still_parse():
     assert root.get("a") == '&"'
     assert root.text == "<AB"
     assert parse_xml_dict(document) == {"l": {"@a": '&"', "#text": "<AB"}}
+
+
+def _xlsx(file_format_examples, tmp_path, document):
+    """The Mitutoyo example with `workbook.xml` replaced by `document`."""
+    path = tmp_path / "mitutoyo.xlsx"
+    with zipfile.ZipFile(f"{file_format_examples}/mitutoyo_mock.xlsx") as source, \
+            zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as target:
+        for info in source.infolist():
+            data = source.read(info.filename)
+            if info.filename == "xl/workbook.xml":
+                data = document.encode()
+            target.writestr(info.filename, data)
+    return str(path)
+
+
+# openpyxl parses xlsx files itself, with defusedxml, which refuses entities
+ENTITIES = pytest.mark.parametrize(
+    "document", [ENTITY_EXPANSION, EXTERNAL_ENTITY],
+    ids=["entity expansion", "external entity"])
+
+
+@ENTITIES
+def test_mitutoyo(file_format_examples, tmp_path, document):
+    path = _xlsx(file_format_examples, tmp_path, document)
+    _refuses(lambda: MitutoyoReader(path))
+
+
+@ENTITIES
+def test_mitutoyo_format_detection_reports_it(file_format_examples, tmp_path,
+                                              document):
+    path = _xlsx(file_format_examples, tmp_path, document)
+    _refuses(lambda: open_topography(path))
+
+
+def test_mitutoyo_needs_defusedxml(file_format_examples, monkeypatch):
+    # openpyxl parses with the standard library if OPENPYXL_DEFUSEDXML=False
+    import openpyxl
+
+    monkeypatch.setattr(openpyxl, "DEFUSEDXML", False)
+    with pytest.raises(RuntimeError, match="defusedxml"):
+        MitutoyoReader(f"{file_format_examples}/mitutoyo_mock.xlsx")
