@@ -59,6 +59,8 @@ non-negative integer (digits only) raises `LimitSettingError`.
 import io
 import os
 import re
+import shutil
+import tempfile
 import zipfile
 import zlib
 
@@ -75,6 +77,10 @@ CHUNK_SIZE = 1024**2
 
 # Most zipfile decompresses ahead of what it returns, into its buffer
 _READ_AHEAD = getattr(zipfile.ZipExtFile, "MIN_READ_SIZE", 4096)
+
+# Copies of archive members (`read_member_into_file`) are held in memory up
+# to this size, and in a temporary file beyond
+SPOOL_IN_MEMORY_SIZE = 64 * 1024**2
 
 _ALWAYS_ALLOWED_METHODS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
 
@@ -334,6 +340,38 @@ def open_zip(fobj):
         raise
     zip_file._set_limits(_Budget(archive_limit), methods)
     return zip_file
+
+
+class _MemberCopy(tempfile.SpooledTemporaryFile):
+    """Temporary file holding a copy of an archive member, named like the
+    member stream (readers built on tifffile, for one, use the name)."""
+
+    def __init__(self, name):
+        super().__init__(max_size=SPOOL_IN_MEMORY_SIZE)
+        self._member_name = name
+
+    @property
+    def name(self):
+        return self._member_name
+
+
+def read_member_into_file(zip_file, name):
+    """
+    Copy of the member `name` of an archive opened with `open_zip`, as a
+    temporary file positioned at its start (held in memory up to
+    `SPOOL_IN_MEMORY_SIZE`). For readers that may seek around in a member,
+    such as format detection or an archive inside the archive: the member is
+    decompressed, and counted against the archive's limit, once.
+    """
+    with zip_file.open(name) as member:
+        copy = _MemberCopy(member.name)
+        try:
+            shutil.copyfileobj(member, copy, CHUNK_SIZE)
+            copy.seek(0)
+        except BaseException:
+            copy.close()
+            raise
+    return copy
 
 
 def zstd_stream(stream_obj):

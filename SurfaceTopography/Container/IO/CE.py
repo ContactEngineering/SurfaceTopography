@@ -34,7 +34,7 @@ import yaml
 from pydantic import ValidationError
 
 from ...Exceptions import CorruptFile, FileFormatMismatch
-from ...IO.limits import open_zip
+from ...IO.limits import open_zip, read_member_into_file
 from ...Version import __version__
 from ..SurfaceContainer import LazySurfaceContainer, SurfaceContainer
 from .Reader import ContainerMember, ContainerReaderBase
@@ -54,18 +54,10 @@ class CEFileOpener(object):
         self._filename = filename
 
     def __call__(self):
-        zipfile = open_zip(self._zipname)
-        stream = zipfile.open(self._filename, mode="r")
-        # Close the containing ZipFile together with the member stream;
-        # otherwise its file descriptor leaks until garbage collection
-        original_close = stream.close
-
-        def close():
-            original_close()
-            zipfile.close()
-
-        stream.close = close
-        return stream
+        # A copy of the member, so that format detection and readers can
+        # seek in it without decompressing it again each time
+        with open_zip(self._zipname) as zip_file:
+            return read_member_into_file(zip_file, self._filename)
 
 
 class _ReadTopography(object):

@@ -54,7 +54,7 @@ import os
 import defusedxml.ElementTree as ElementTree
 
 from ...Exceptions import CorruptFile, FileFormatMismatch
-from ...IO.limits import open_zip
+from ...IO.limits import open_zip, read_member_into_file
 from ..SurfaceContainer import LazySurfaceContainer
 from .Reader import ContainerMember, ContainerReaderBase
 
@@ -78,26 +78,14 @@ class ZAGFileOpener(object):
         # `ZipFile` automatically skips the ZAG header (magic + BMP
         # thumbnail) preceding the ZIP archive, since ZIP archives are
         # located through their central directory at the end of the file.
+        #
+        # A copy of the member is returned, so that format detection and
+        # readers can seek in it without decompressing it again each time
         if hasattr(self._fobj, "read"):
-            zipfile = open_zip(self._fobj)
-            close_files = [zipfile]
-        else:
-            rawfile = open(self._fobj, "rb")
-            zipfile = open_zip(rawfile)
-            close_files = [zipfile, rawfile]
-        stream = zipfile.open(self._filename, "r")
-        # Close the containing ZipFile (and raw file) together with the
-        # member stream; otherwise file descriptors leak until garbage
-        # collection
-        original_close = stream.close
-
-        def close():
-            original_close()
-            for f in close_files:
-                f.close()
-
-        stream.close = close
-        return stream
+            with open_zip(self._fobj) as zip_file:
+                return read_member_into_file(zip_file, self._filename)
+        with open(self._fobj, "rb") as rawfile, open_zip(rawfile) as zip_file:
+            return read_member_into_file(zip_file, self._filename)
 
 
 class _ReadZONTopography(object):

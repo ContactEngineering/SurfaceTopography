@@ -60,10 +60,12 @@ from SurfaceTopography.IO import (
     X3PReader,
 )
 from SurfaceTopography.IO.binary import ZlibBlockChain
+from SurfaceTopography.IO.common import is_binary_stream
 from SurfaceTopography.IO.expr import _FUNCTIONS as FUNCTIONS
 from SurfaceTopography.IO.limits import (
     LimitSettingError,
     open_zip,
+    read_member_into_file,
     zlib_decompress,
 )
 from SurfaceTopography.IO.MNT import _decode_block_array
@@ -672,6 +674,52 @@ def test_peeking_is_bounded():
                 pass
 
     assert _peak_allocation(attempt) < 8 * MiB
+
+
+#
+# Archives inside archives
+#
+
+def test_measurement_in_a_container_is_charged_once(zag_file, monkeypatch):
+    # Format detection tries readers one after the other, each from the
+    # start of the measurement, and a ZON measurement is itself an archive
+    # that zipfile seeks around in; the container's budget pays for the
+    # measurement once
+    with zipfile.ZipFile(zag_file) as z:
+        largest = max(info.file_size for info in z.infolist())
+    monkeypatch.setenv("SURFACETOPOGRAPHY_MAX_ARCHIVE_SIZE",
+                       str(2 * largest))
+    (opened,) = read_container(zag_file)
+    assert opened[0].nb_grid_pts is not None
+
+
+def test_member_copy_reads_like_the_member():
+    # Readers built on tifffile, for one, use the stream's name
+    data = os.urandom(MiB)
+    with open_zip(_zip({"dir/a.tif": data})) as z:
+        with read_member_into_file(z, "dir/a.tif") as copy, \
+                z.open("dir/a.tif") as member:
+            assert copy.name == member.name == "dir/a.tif"
+            assert is_binary_stream(copy)
+            assert copy.read() == data
+        # The copy was decompressed once
+        assert z.nb_decompressed == MiB
+
+
+def test_zag_opener_closes_the_file_when_refused(zag_file, monkeypatch):
+    if not os.path.isdir("/proc/self/fd"):
+        pytest.skip("Counts open files through /proc")
+    (opened,) = read_container(zag_file)
+    monkeypatch.setenv("SURFACETOPOGRAPHY_MAX_MEMBER_SIZE", "1")
+    nb_open = len(os.listdir("/proc/self/fd"))
+    # The exceptions are kept: CPython would otherwise close a leaked file
+    # as soon as the exception, which refers to it, is discarded
+    refusals = []
+    for _ in range(5):
+        with pytest.raises(DecompressionLimitExceeded) as refusal:
+            opened[0]
+        refusals.append(refusal)
+    assert len(os.listdir("/proc/self/fd")) == nb_open
 
 
 #
