@@ -191,6 +191,10 @@ def _decode_cstring(data):
     return data[pos:pos + 2 * length].decode("utf-16-le", errors="replace")
 
 
+# Largest expansion of a deflate stream (RFC 1951): 258 bytes per 2 bits
+_ZLIB_MAX_RATIO = 1032
+
+
 def _decode_block_array(data, count):
     """
     Decode an array stored in zlib-compressed blocks.
@@ -221,6 +225,13 @@ def _decode_block_array(data, count):
         raise CorruptFile(
             f"Size of MNT data array ({nb_bytes} bytes) does not match "
             f"its number of elements ({count})."
+        )
+    # Deflate expands data by at most a factor of about 1032, so the blocks
+    # cannot hold more than that; check before allocating the array
+    if nb_bytes > _ZLIB_MAX_RATIO * (len(data) - 8):
+        raise CorruptFile(
+            f"MNT data array declares {nb_bytes} bytes, more than its "
+            f"{len(data) - 8} bytes of compressed blocks can hold."
         )
     element_size = nb_bytes // count
     buffer = bytearray(nb_bytes)
