@@ -29,6 +29,7 @@ according to the declared numbers first.
 
 import io
 import struct
+import threading
 import time
 import tracemalloc
 import zipfile
@@ -43,11 +44,37 @@ from SurfaceTopography.IO.OPDx import DEKTAK_STRING, DEKTAK_STRING_LIST, MAGIC
 GiB = 1024**3
 
 
+# Longest a call may take; a reader looping over a declared count fails the
+# test instead of hanging the test run
+TIMEOUT = 60
+
+
+def _within_timeout(function):
+    """Call `function` in a thread and wait at most `TIMEOUT` seconds. A
+    call that takes longer fails the test; its thread cannot be stopped and
+    runs on in the background until the test process ends."""
+    outcome = {}
+
+    def run():
+        try:
+            function()
+        except BaseException as exception:
+            outcome["exception"] = exception
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(TIMEOUT)
+    if thread.is_alive():
+        pytest.fail(f"Still running after {TIMEOUT} s")
+    if "exception" in outcome:
+        raise outcome["exception"]
+
+
 def _peak_allocation(function):
     """Peak memory allocated while calling `function`, in bytes."""
     tracemalloc.start()
     try:
-        function()
+        _within_timeout(function)
     finally:
         _, peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
