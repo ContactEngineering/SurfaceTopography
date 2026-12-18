@@ -27,9 +27,22 @@ whose entity and attribute-list declarations could expand to huge documents
 or read other files: every XML parser of the readers refuses it with
 `ForbiddenXMLFeature`, without expanding or reading anything, and format
 detection reports it instead of trying other readers.
+
+There are two kinds of tests:
+
+- Parser tests call the two XML helpers, or the part of a reader that
+  parses XML, directly, with every document below.
+- Whole-file tests open an example file whose XML is replaced, with the
+  reader and through format detection, to show that the refusal reaches
+  the caller. There is one for each route by which readers reach a parser:
+  X3P (`XMLStructure` in declarative descriptions), ZAG (a container
+  reader), Mitutoyo (openpyxl, with its own defusedxml), OIR (xmltodict in
+  a hand-written reader) and LEXT (`parse_xml` in declarative
+  descriptions). MNT is tested at the parser level only.
 """
 
 import io
+import re
 import struct
 import tracemalloc
 import zipfile
@@ -38,7 +51,8 @@ import pytest
 
 from SurfaceTopography.Container.IO import ZAGReader, read_container
 from SurfaceTopography.Exceptions import ForbiddenXMLFeature
-from SurfaceTopography.IO import MitutoyoReader, MNTReader, X3PReader, open_topography
+from SurfaceTopography.IO import (LEXTReader, MitutoyoReader, MNTReader, OIRReader,
+                                  X3PReader, open_topography)
 from SurfaceTopography.IO.binary import XMLStructure
 from SurfaceTopography.IO.common import parse_xml_dict, parse_xml_element
 from SurfaceTopography.IO.expr import _FUNCTIONS
@@ -78,9 +92,9 @@ DOCUMENTS = pytest.mark.parametrize(
          "external DTD", "bare DOCTYPE"])
 
 
-def _refuses(function):
+def _refuses(function, limit=16 * 1024**2):
     """Assert that `function` raises `ForbiddenXMLFeature` while allocating
-    less than a few MiB."""
+    less than `limit` bytes (an expanded document would take about 1 GB)."""
     tracemalloc.start()
     try:
         with pytest.raises(ForbiddenXMLFeature):
@@ -88,7 +102,10 @@ def _refuses(function):
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
-    assert peak < 16 * 1024**2
+    assert peak < limit
+
+
+# Parser tests
 
 
 @DOCUMENTS
@@ -113,6 +130,18 @@ def test_mnt_software_metadata(document):
     text = document.encode("utf-16-le")
     header = b"\xff\xfe\xff\xff" + struct.pack("<H", len(document)) + text
     _refuses(lambda: MNTReader._software_metadata({}, header))
+
+
+def test_escapes_without_a_dtd_still_parse():
+    # Predefined and numeric character references need no DTD
+    document = '<?xml version="1.0"?><l a="&amp;&quot;">&lt;&#65;&#x42;</l>'
+    root = parse_xml_element(document)
+    assert root.get("a") == '&"'
+    assert root.text == "<AB"
+    assert parse_xml_dict(document) == {"l": {"@a": '&"', "#text": "<AB"}}
+
+
+# Whole-file tests
 
 
 def _x3p(file_format_examples, tmp_path, document):
@@ -174,15 +203,6 @@ def test_container_detection_reports_it(tmp_path, document):
     _refuses(lambda: read_container(path))
 
 
-def test_escapes_without_a_dtd_still_parse():
-    # Predefined and numeric character references need no DTD
-    document = '<?xml version="1.0"?><l a="&amp;&quot;">&lt;&#65;&#x42;</l>'
-    root = parse_xml_element(document)
-    assert root.get("a") == '&"'
-    assert root.text == "<AB"
-    assert parse_xml_dict(document) == {"l": {"@a": '&"', "#text": "<AB"}}
-
-
 def _xlsx(file_format_examples, tmp_path, document):
     """The Mitutoyo example with `workbook.xml` replaced by `document`."""
     path = tmp_path / "mitutoyo.xlsx"
@@ -222,3 +242,48 @@ def test_mitutoyo_needs_defusedxml(file_format_examples, monkeypatch):
     monkeypatch.setattr(openpyxl, "DEFUSEDXML", False)
     with pytest.raises(RuntimeError, match="defusedxml"):
         MitutoyoReader(f"{file_format_examples}/mitutoyo_mock.xlsx")
+
+
+def _replace_xml(file_format_examples, tmp_path, name, pattern, document):
+    """The example `name` with every XML document matching `pattern`
+    replaced by `document`, padded with spaces to the same length, so that
+    no offset in the file changes."""
+    data = bytearray(open(f"{file_format_examples}/{name}", "rb").read())
+    matches = list(re.finditer(pattern, bytes(data), re.DOTALL))
+    assert matches
+    for match in matches:
+        start, end = match.span()
+        replacement = document.encode()
+        assert len(replacement) <= end - start
+        data[start:end] = replacement + b" " * (end - start - len(replacement))
+    path = tmp_path / name
+    path.write_bytes(bytes(data))
+    return str(path)
+
+
+# XML parsed with xmltodict, inside binary files
+OIR_PROPERTIES = (rb'<\?xml version="1.0" encoding="ASCII"\?>\r\n'
+                  rb"<lsmimage:imageProperties.*?</lsmimage:imageProperties>")
+LEXT_TAGS = (rb'<\?xml version="1.0" encoding="utf-16"\?>\r\n'
+             rb"<TiffTagDescData.*?</TiffTagDescData>")
+
+
+@ENTITIES
+def test_oir(file_format_examples, tmp_path, document):
+    path = _replace_xml(file_format_examples, tmp_path, "oir-1.oir",
+                        OIR_PROPERTIES, document)
+    _refuses(lambda: OIRReader(path))
+    _refuses(lambda: open_topography(path))
+
+
+@ENTITIES
+def test_lext(file_format_examples, tmp_path, document):
+    # The reader recognises its metadata by the root element
+    document = document.replace("<l>", "<TiffTagDescData>").replace(
+        "</l>", "</TiffTagDescData>")
+    path = _replace_xml(file_format_examples, tmp_path, "lext-1.lext",
+                        LEXT_TAGS, document)
+    _refuses(lambda: LEXTReader(path))
+    # Format detection reads the TIFF pages with other readers first: 42 MiB
+    # for the valid example
+    _refuses(lambda: open_topography(path), limit=64 * 1024**2)
