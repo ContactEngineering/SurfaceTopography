@@ -35,6 +35,7 @@ from ..Exceptions import (
 )
 from ..Support.UnitConversion import get_unit_conversion_factor, mangle_length_unit_utf8
 from ..UniformLineScanAndTopography import Topography
+from .common import check_hdf5_self_contained
 from .Reader import ChannelInfo, MagicMatch, ReaderBase
 
 
@@ -70,6 +71,7 @@ the topography map, its units and undefined data points.
             import h5py
 
             with h5py.File(fobj, 'r') as h5:
+                check_hdf5_self_contained(h5)
                 # Check if this can be a datx file
                 if 'MetaData' not in h5.keys():
                     raise FileFormatMismatch('Cannot read Zygo DATX. This is an HDF5 file, but the `MetaData` toplevel '
@@ -163,6 +165,9 @@ the topography map, its units and undefined data points.
         import h5py
 
         with h5py.File(fobj, 'r') as h5:
+            # The file is opened anew; check it again
+            check_hdf5_self_contained(h5)
+
             def find_attr(obj, target_key):
                 for key, val in obj.attrs.items():
                     if key.endswith(target_key):
@@ -250,6 +255,8 @@ the topography map, its units and undefined data points.
         import h5py
 
         with h5py.File(fobj, 'r') as h5:
+            # The file is opened anew; check it again
+            check_hdf5_self_contained(h5)
             # Convert from (rows, columns) = (y, x) to (x, y) storage order
             raw_data = np.array(h5[self._surface_path]).T
             # Undefined data is marked by the `No Data` value; non-finite
