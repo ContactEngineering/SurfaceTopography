@@ -24,6 +24,7 @@
 
 import gzip
 import io
+import pyexpat
 import zipfile
 
 ###
@@ -32,6 +33,59 @@ CHANNEL_NAME_INFO_KEY = 'channel_name'
 
 
 ###
+
+def _forbid_entity_declaration(*args):
+    from ..Exceptions import ForbiddenXMLFeature
+
+    raise ForbiddenXMLFeature(
+        "XML in the file declares entities, which the readers refuse."
+    )
+
+
+class _ExpatRefusingEntities:
+    """`pyexpat` for `xmltodict`, whose parsers refuse entity declarations."""
+
+    @staticmethod
+    def ParserCreate(*args, **kwargs):
+        parser = pyexpat.ParserCreate(*args, **kwargs)
+        parser.EntityDeclHandler = _forbid_entity_declaration
+        return parser
+
+
+def parse_xml_element(source):
+    """
+    Root element of the XML in `source` (a stream, or the document as
+    `str` or `bytes`). Entity declarations and external references raise
+    `ForbiddenXMLFeature`: they could expand to huge documents or read
+    other files.
+    """
+    import defusedxml.ElementTree as ElementTree
+    from defusedxml import DefusedXmlException
+
+    from ..Exceptions import ForbiddenXMLFeature
+
+    try:
+        if isinstance(source, (str, bytes)):
+            return ElementTree.fromstring(source)
+        return ElementTree.parse(source).getroot()
+    except DefusedXmlException as exception:
+        raise ForbiddenXMLFeature(
+            f"XML in the file declares entities or references external ones, "
+            f"which the readers refuse ({exception})."
+        ) from exception
+
+
+def parse_xml_dict(text):
+    """
+    The XML document `text` as a dictionary (`xmltodict`). Entity
+    declarations raise `ForbiddenXMLFeature`, as in `parse_xml_element`.
+    """
+    import xmltodict
+
+    return xmltodict.parse(
+        text, expat=_ExpatRefusingEntities, disable_entities=False
+    )
+
 
 def stream_size(fobj):
     """Total size of a seekable stream in bytes; the position is kept."""

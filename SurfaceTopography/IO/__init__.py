@@ -39,6 +39,7 @@ from ..Exceptions import UnknownFileFormat  # noqa: F401
 from ..Exceptions import (  # noqa: F401
     CannotDetectFileFormat,
     CorruptFile,
+    ForbiddenXMLFeature,
     MetadataAlreadyFixedByFile,
     ReadFileError,
 )
@@ -281,6 +282,9 @@ def _open_by_detection(fobj, communicator=None, parallel=True):
             continue
         try:
             return _instantiate_reader(reader, fobj, communicator)
+        except ForbiddenXMLFeature:
+            # The format matched, and the file is refused
+            raise
         except Exception as err:
             msg += "tried {}: \n {}\n\n".format(reader.__name__, err)
         finally:

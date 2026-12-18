@@ -106,6 +106,16 @@ class CorruptFile(ReadFileError):
     pass
 
 
+class ForbiddenXMLFeature(CorruptFile):
+    """
+    Raised when XML in a file declares entities or references external
+    ones, which the readers refuse (they could expand to huge documents or
+    read other files). Format detection reports it instead of trying other
+    readers.
+    """
+    pass
+
+
 class UnsupportedSchema(ReadFileError):
     """
     Raised when a format description document cannot be executed: its

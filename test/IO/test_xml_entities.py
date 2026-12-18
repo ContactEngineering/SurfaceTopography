@@ -1,0 +1,145 @@
+#
+# Copyright 2026 Lars Pastewka
+#
+# ### MIT license
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+#
+"""
+XML in measurement files must not declare entities or reference external
+ones: every XML parser of the readers refuses such documents with
+`ForbiddenXMLFeature`, without expanding or reading anything, and format
+detection reports it instead of trying other readers.
+"""
+
+import io
+import struct
+import tracemalloc
+import zipfile
+
+import pytest
+
+from SurfaceTopography.Container.IO import ZAGReader, read_container
+from SurfaceTopography.Exceptions import ForbiddenXMLFeature
+from SurfaceTopography.IO import MNTReader, X3PReader, open_topography
+from SurfaceTopography.IO.binary import XMLStructure
+from SurfaceTopography.IO.expr import _FUNCTIONS
+from SurfaceTopography.IO.OIR import XML as OIR_XML
+
+# Nine levels of ten references each: 10^9 characters if expanded
+ENTITY_EXPANSION = (
+    '<?xml version="1.0"?><!DOCTYPE l [<!ENTITY a "aaaaaaaaaa">'
+    + "".join(f'<!ENTITY {n} "{("&" + p + ";") * 10}">'
+              for p, n in zip("abcdefgh", "bcdefghi"))
+    + "]><l>&i;</l>"
+)
+# An entity whose value is read from a file
+EXTERNAL_ENTITY = (
+    '<?xml version="1.0"?>'
+    '<!DOCTYPE l [<!ENTITY x SYSTEM "file:///etc/hostname">]><l>&x;</l>'
+)
+DOCUMENTS = pytest.mark.parametrize(
+    "document", [ENTITY_EXPANSION, EXTERNAL_ENTITY],
+    ids=["entity expansion", "external entity"])
+
+
+def _refuses(function):
+    """Assert that `function` raises `ForbiddenXMLFeature` while allocating
+    less than a few MiB."""
+    tracemalloc.start()
+    try:
+        with pytest.raises(ForbiddenXMLFeature):
+            function()
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 16 * 1024**2
+
+
+@DOCUMENTS
+def test_xml_structure(document):
+    _refuses(lambda: XMLStructure(name="x").from_stream(
+        io.BytesIO(document.encode()), {}))
+
+
+@DOCUMENTS
+def test_oir_xml(document):
+    _refuses(lambda: OIR_XML(document, {}, name="x", file_offset=0))
+
+
+@DOCUMENTS
+def test_parse_xml_expression(document):
+    _refuses(lambda: _FUNCTIONS["parse_xml"](document))
+
+
+@DOCUMENTS
+def test_mnt_software_metadata(document):
+    # MFC string: Unicode marker, length as 0xFF + uint16, UTF-16 text
+    text = document.encode("utf-16-le")
+    header = b"\xff\xfe\xff\xff" + struct.pack("<H", len(document)) + text
+    _refuses(lambda: MNTReader._software_metadata({}, header))
+
+
+def _x3p(file_format_examples, tmp_path, document):
+    """The X3P example with its main.xml replaced by `document`."""
+    source = zipfile.ZipFile(f"{file_format_examples}/x3p-1.x3p")
+    path = tmp_path / "entities.x3p"
+    with zipfile.ZipFile(path, "w") as z:
+        for info in source.infolist():
+            data = source.read(info.filename)
+            z.writestr(info, document.encode()
+                       if info.filename == "main.xml" else data)
+    return str(path)
+
+
+@DOCUMENTS
+def test_x3p(file_format_examples, tmp_path, document):
+    path = _x3p(file_format_examples, tmp_path, document)
+    _refuses(lambda: X3PReader(path))
+
+
+@DOCUMENTS
+def test_format_detection_reports_it(file_format_examples, tmp_path,
+                                     document):
+    path = _x3p(file_format_examples, tmp_path, document)
+    _refuses(lambda: open_topography(path))
+
+
+def _zag(tmp_path, document):
+    """A ZAG container whose inventory is `document`."""
+    buf = io.BytesIO()
+    thumbnail = b"BM" + bytes(62)
+    buf.write(b"KPK0" + struct.pack("<L", len(thumbnail)) + thumbnail)
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr(ZAGReader._INVENTORY_UUID, document)
+    path = tmp_path / "entities.zag"
+    path.write_bytes(buf.getvalue())
+    return str(path)
+
+
+@DOCUMENTS
+def test_zag(tmp_path, document):
+    path = _zag(tmp_path, document)
+    _refuses(lambda: ZAGReader(path))
+
+
+@DOCUMENTS
+def test_container_detection_reports_it(tmp_path, document):
+    path = _zag(tmp_path, document)
+    _refuses(lambda: read_container(path))
