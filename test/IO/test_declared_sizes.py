@@ -84,7 +84,10 @@ def test_opdx_string_list_beyond_the_end_of_the_file():
 
 
 def test_ezd_channel_count_beyond_the_header():
-    # A group declares 10^18 channels, none of which is described
+    # A group declares 10^18 channels, none of which is described. Channels
+    # missing from the header are skipped (valid files may count more
+    # channels than they describe), so the file is read, with no channels,
+    # without looping over the count
     header = ("[DataSet]\r\n"
               "GroupCount=1\r\n"
               "Gr0-Count=1000000000000000000\r\n"
@@ -92,7 +95,10 @@ def test_ezd_channel_count_beyond_the_header():
               "Date=01-01-2020\r\n"
               "Time=00:00:00\r\n")
     data = header.encode("latin-1") + b"#!"
-    _refuses_cheaply(lambda: EZDReader(io.BytesIO(data)))
+    readers = []
+    assert _peak_allocation(
+        lambda: readers.append(EZDReader(io.BytesIO(data)))) < 16 * 1024**2
+    assert readers[0].channels == []
 
 
 @pytest.mark.parametrize("nb_bytes", [4 * GiB, 2**63], ids=["4 GiB", "2^63"])
