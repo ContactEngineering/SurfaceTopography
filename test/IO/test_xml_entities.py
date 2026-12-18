@@ -140,6 +140,16 @@ def test_format_detection_reports_it(file_format_examples, tmp_path,
     _refuses(lambda: open_topography(path))
 
 
+def test_parallel_format_detection_reports_it(file_format_examples, tmp_path):
+    # With more than one process, readers without parallel reading (X3P)
+    # are skipped, then tried once more only to name the format
+    class Communicator:
+        size = 2
+
+    path = _x3p(file_format_examples, tmp_path, BARE_DOCTYPE)
+    _refuses(lambda: open_topography(path, communicator=Communicator()))
+
+
 def _zag(tmp_path, document):
     """A ZAG container whose inventory is `document`."""
     buf = io.BytesIO()

@@ -296,6 +296,9 @@ def _open_by_detection(fobj, communicator=None, parallel=True):
     for reader in skipped:
         try:
             reader(fobj)
+        except ForbiddenXMLFeature:
+            # The format matched, and the file is refused
+            raise
         except Exception:
             continue
         finally:
