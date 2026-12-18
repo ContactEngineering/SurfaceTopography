@@ -29,6 +29,7 @@ according to the declared numbers first.
 
 import io
 import struct
+import time
 import tracemalloc
 import zipfile
 
@@ -116,6 +117,38 @@ def test_ezd_channel_count_beyond_the_header():
     assert _peak_allocation(
         lambda: readers.append(EZDReader(io.BytesIO(data)))) < 16 * 1024**2
     assert readers[0].channels == []
+
+
+def test_ezd_many_groups_are_read_in_linear_time():
+    # 20000 groups of one undescribed channel each, a header of 330 kB;
+    # looking up each group's channels by scanning the whole header took
+    # time quadratic in its size (about 15 s)
+    nb_groups = 20000
+    header = ("[DataSet]\r\n"
+              f"GroupCount={nb_groups}\r\n"
+              + "".join(f"Gr{i}-Count=1\r\n" for i in range(nb_groups))
+              + "[DataSet-Info]\r\n"
+              "Date=01-01-2020\r\n"
+              "Time=00:00:00\r\n")
+    data = header.encode("latin-1") + b"#!"
+    start = time.perf_counter()
+    assert EZDReader(io.BytesIO(data)).channels == []
+    assert time.perf_counter() - start < 2
+
+
+@pytest.mark.parametrize("key", ["Gr0-Ch01", "Gr0-Ch\xb2"],
+                         ids=["leading zero", "superscript two"])
+def test_ezd_channel_keys_that_are_not_plain_numbers(
+        file_format_examples, key):
+    # A second key for channel 1 must not read it twice, and a key that is
+    # not a channel number must be ignored, as before
+    with open(f"{file_format_examples}/nid-1.nid", "rb") as f:
+        data = f.read()
+    line = b"Gr0-Ch1=DataSet-0:1\r\n"
+    assert data.count(line) == 1
+    extra = data.replace(line, line + f"{key}=DataSet-0:1\r\n".encode("latin-1"))
+    names = [c.name for c in EZDReader(io.BytesIO(data)).channels]
+    assert [c.name for c in EZDReader(io.BytesIO(extra)).channels] == names
 
 
 @pytest.mark.parametrize("nb_bytes", [4 * GiB, 2**63], ids=["4 GiB", "2^63"])

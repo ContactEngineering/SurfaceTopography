@@ -28,6 +28,8 @@
 #
 
 import datetime
+import re
+from collections import defaultdict
 
 import numpy as np
 
@@ -128,19 +130,21 @@ data blocks.
         # Offset of data block
         offset = 0
 
+        # The channels the header describes, per group: entries missing from
+        # the header are skipped below, and a count far beyond them would
+        # loop for nothing
+        described = defaultdict(set)
+        for key in global_metadata:
+            match = re.fullmatch(r"Gr([0-9]+)-Ch([0-9]+)", key)
+            if match:
+                described[int(match[1])].add(int(match[2]))
+
         # Loop over all groups and all channels
         for i in range(nb_groups):
             nb_datasets = int(global_metadata[f"Gr{i}-Count"])
-            # Only the channels the header describes, in order: entries
-            # missing from the header are skipped below, and a count far
-            # beyond them would loop for nothing
-            key_prefix = f"Gr{i}-Ch"
-            described = sorted(
-                int(key[len(key_prefix):])
-                for key in global_metadata
-                if key.startswith(key_prefix) and key[len(key_prefix):].isdigit()
-            )
-            for j in (j for j in described if j < nb_datasets):
+            for j in sorted(described[i]):
+                if j >= nb_datasets:
+                    break
                 # Entries may be missing
                 try:
                     section_name = global_metadata[f"Gr{i}-Ch{j}"]
