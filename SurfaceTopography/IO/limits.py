@@ -33,7 +33,7 @@ over a limit fails with `DecompressionLimitExceeded` instead of exhausting
 memory.
 
 Each setting has a default and can be set with an environment variable, read
-when an archive is opened:
+each time an archive is opened or a compressed stream decompressed:
 
 ``SURFACETOPOGRAPHY_MAX_MEMBER_SIZE``
     Largest uncompressed size an archive member may declare, in bytes.
@@ -174,6 +174,10 @@ class _BoundedStream(io.BufferedIOBase):
     def name(self):
         return self._member.name
 
+    @property
+    def mode(self):
+        return "rb"
+
     def readable(self):
         return True
 
@@ -266,7 +270,7 @@ class _BoundedStream(io.BufferedIOBase):
 
 
 class _LimitedZipFile(zipfile.ZipFile):
-    """A `zipfile.ZipFile` whose members are read through `_BoundedMember`
+    """A `zipfile.ZipFile` whose members are read through `_BoundedStream`
     and only with the allowed compression methods."""
 
     def _set_limits(self, budget, methods):

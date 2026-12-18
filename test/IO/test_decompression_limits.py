@@ -169,7 +169,9 @@ def test_counts_members_with_the_same_name(monkeypatch):
 def test_member_decompressing_beyond_its_declared_size(read):
     # The member declares 100 bytes, but its data decompresses to 64 MiB.
     # zipfile returns at most 100 bytes and fails on the checksum, but
-    # without a bound it decompresses everything into memory first
+    # without a bound read() decompresses everything into memory first. On
+    # current Pythons zipfile itself bounds the other ways of reading, for
+    # deflated members; they are here to keep it that way
     archive = _declare_size(_zip({"a": bytes(64 * MiB)}), 100)
 
     def attempt():
@@ -675,6 +677,11 @@ def test_peeking_is_bounded():
                 pass
 
     assert _peak_allocation(attempt) < 8 * MiB
+
+
+def test_member_streams_are_binary_streams():
+    with open_zip(_zip({"a": b"x"})) as z, _member(z) as m:
+        assert is_binary_stream(m)
 
 
 #
