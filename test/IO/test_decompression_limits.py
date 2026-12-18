@@ -518,6 +518,24 @@ def test_mnt_block_decompresses_no_further_than_it_declares():
 
 
 #
+# What reading and seeking are charged to an archive's budget
+#
+
+def test_peeking_is_bounded():
+    # A member declaring 100 bytes that decompresses to 64 MiB
+    archive = _declare_size(_zip({"a": bytes(64 * MiB)}), 100)
+
+    def attempt():
+        with open_zip(archive) as z, z.open("a") as member:
+            try:
+                member.peek(10**9)
+            except zipfile.BadZipFile:
+                pass
+
+    assert _peak_allocation(attempt) < 8 * MiB
+
+
+#
 # MNT blocks that do not fit their array
 #
 

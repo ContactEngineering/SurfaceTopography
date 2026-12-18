@@ -203,6 +203,10 @@ class _BoundedStream(io.BufferedIOBase):
         return line
 
     def peek(self, size=0):
+        # zipfile decompresses up to the size asked for into its buffer,
+        # and returns at most a few hundred bytes of it
+        size = min(max(size, 1), CHUNK_SIZE)
+        self._budget.charge(size)
         return self._member.peek(size)
 
     def seek(self, offset, whence=io.SEEK_SET):
