@@ -21,6 +21,7 @@ python_sources = [
     'IBW.py',
     'JPK.py',
     'LEXT.py',
+    'limits.py',
     'Matlab.py',
     'MDT.py',
     'MI.py',
