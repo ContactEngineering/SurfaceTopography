@@ -172,6 +172,23 @@ DAT files per scan line. Each scan is reported as a separate channel.
             self._nb_scans = int(self._metadata["Scan field"]["Number of scans"])
             self._nb_lines = int(self._metadata["Scan field"]["Number of lines"])
 
+            # Each line of each scan is stored in a data file of its own
+            nb_data_files = sum(
+                1
+                for fn in filenames
+                if fn.startswith(f"{self._prefix}_") and fn.endswith(".dat")
+            )
+            if (
+                self._nb_scans < 1
+                or self._nb_lines < 1
+                or self._nb_scans * self._nb_lines > nb_data_files
+            ):
+                raise CorruptFile(
+                    f"The scan procedure describes {self._nb_scans} scans of "
+                    f"{self._nb_lines} lines, but the archive holds "
+                    f"{nb_data_files} data files."
+                )
+
             physical_size_x, xunit1 = self._parse_value_and_unit(
                 self._metadata["Scan field"]["Scan line length"]
             )
@@ -184,6 +201,13 @@ DAT files per scan line. Each scan is reported as a separate channel.
             grid_spacing_y, yunit2 = self._parse_value_and_unit(
                 self._metadata["Scan field"]["Distance beetween lines"]
             )
+
+            for value in (physical_size_x, grid_spacing_x):
+                if not (np.isfinite(value) and value > 0):
+                    raise CorruptFile(
+                        "The scan line length and the distance between points "
+                        "must be positive."
+                    )
 
             self._unit = xunit1
 
@@ -320,16 +344,20 @@ DAT files per scan line. Each scan is reported as a separate channel.
         _info = self._info.copy()
         _info.update(info)
 
-        heights = np.empty(self._nb_grid_pts)
+        # The lines are read before the heights are allocated: the number of
+        # points per line is declared, and each line is checked against it
         fobj = self._fobj
         if callable(fobj):
             fobj = fobj()
         with zipfile.ZipFile(fobj, "r") as z:
-            for i in range(self._nb_lines):
-                heights[:, i] = self._read(
+            lines = [
+                self._read(
                     z.open(f"{self._prefix}_{channel_index+1}_{i+1}.dsc", "r"),
                     z.open(f"{self._prefix}_{channel_index+1}_{i+1}.dat", "r"),
                 )
+                for i in range(self._nb_lines)
+            ]
+        heights = np.stack(lines, axis=1)
 
         t = Topography(
             heights,
