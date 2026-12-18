@@ -158,18 +158,57 @@ def test_mnt_array_size_beyond_its_blocks(nb_bytes):
     _refuses_cheaply(lambda: _decode_block_array(data, 1))
 
 
-def test_nmm_scan_count_beyond_the_archive(file_format_examples, tmp_path):
-    # The archive holds the data of one scan, its description claims 10^12
+def _nmm_with(file_format_examples, path, replacements):
+    """The NMM example with lines of its scan procedure replaced."""
     source = zipfile.ZipFile(f"{file_format_examples}/nmm-1.zip")
-    path = tmp_path / "scans.zip"
     with zipfile.ZipFile(path, "w") as z:
         for info in source.infolist():
             data = source.read(info.filename)
             if info.filename == "0deg/profile_1mm_10ums.dsc":
                 text = data.decode("utf-8")
-                assert "Number of scans  : 1" in text
-                data = text.replace("Number of scans  : 1",
-                                    "Number of scans  : 1000000000000"
-                                    ).encode("utf-8")
+                for old, new in replacements:
+                    assert old in text
+                    text = text.replace(old, new)
+                data = text.encode("utf-8")
             z.writestr(info, data)
-    _refuses_cheaply(lambda: NMMReader(str(path)).channels)
+    return str(path)
+
+
+def test_nmm_scan_count_beyond_the_archive(file_format_examples, tmp_path):
+    # The archive holds the data of one scan, its description claims 10^12
+    path = _nmm_with(file_format_examples, tmp_path / "scans.zip", [
+        ("Number of scans  : 1", "Number of scans  : 1000000000000")])
+    _refuses_cheaply(lambda: NMMReader(path).channels)
+
+
+def test_nmm_scan_count_with_no_lines(file_format_examples, tmp_path):
+    # Zero lines need zero data files, whatever the number of scans; a
+    # negative field width keeps the line spacing consistent
+    path = _nmm_with(file_format_examples, tmp_path / "scans.zip", [
+        ("Number of lines  : 10", "Number of lines  : 0"),
+        ("Scan field width : 9. [um]", "Scan field width : -1. [um]"),
+        ("Number of scans  : 1", "Number of scans  : 1000000")])
+    _refuses_cheaply(lambda: NMMReader(path).channels)
+
+
+def test_nmm_zero_point_spacing(file_format_examples, tmp_path):
+    path = _nmm_with(file_format_examples, tmp_path / "spacing.zip", [
+        ("Distance beetween points  : 0.05 [um]",
+         "Distance beetween points  : 0. [um]")])
+    _refuses_cheaply(lambda: NMMReader(path))
+
+
+def test_nmm_line_length_beyond_the_data(file_format_examples, tmp_path):
+    # A line of 5 * 10^8 points, 40 GB for the ten lines, where each data
+    # file holds 20001; reading the first line (with pandas) takes some
+    # memory, the declared size must not
+    path = _nmm_with(file_format_examples, tmp_path / "length.zip", [
+        ("Scan line length : 1000. [um]",
+         "Scan line length : 25000000. [um]")])
+    reader = NMMReader(path)
+
+    def read():
+        with pytest.raises(CorruptFile):
+            reader.topography()
+
+    assert _peak_allocation(read) < 256 * 1024**2
