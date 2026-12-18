@@ -487,3 +487,37 @@ def test_partially_reliable_data_container(file_format_examples):
     # This should now raise a NoReliableDataError
     with pytest.raises(NoReliableDataError):
         c.power_spectrum(unit="um")
+
+
+def test_container_sdsp_ignores_tip_radius_when_not_reliable(file_format_examples):
+    """`reliable=False` must reach the per-topography computation, so that a
+    tip radius in the metadata does not change the result."""
+    (c,) = read_container(f"{file_format_examples}/container-1.zip")
+    c = c.read_all()  # read everything to memory so we can patch info dict
+
+    def func(x, y=None):
+        return np.mean(x * x)
+
+    distances = np.logspace(-2, 2, 9)
+    d_ref, s_ref = c.scale_dependent_statistical_property(
+        func, n=1, distances=distances, unit="um", reliable=False
+    )
+
+    for t in c:
+        t._info.instrument = InstrumentModel(
+            parameters={"tip_radius": {"value": 10, "unit": "um"}}
+        )
+
+    d, s = c.scale_dependent_statistical_property(
+        func, n=1, distances=distances, unit="um", reliable=False
+    )
+    np.testing.assert_allclose(d, d_ref)
+    np.testing.assert_allclose(s, s_ref)
+
+    # With the cutoff, the short scales are masked
+    _, s_reliable = c.scale_dependent_statistical_property(
+        func, n=1, distances=distances, unit="um", reliable=True
+    )
+    assert np.sum(np.isfinite(np.ma.filled(s_reliable, np.nan))) < np.sum(
+        np.isfinite(np.ma.filled(s, np.nan))
+    )

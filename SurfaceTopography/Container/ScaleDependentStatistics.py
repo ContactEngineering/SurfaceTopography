@@ -195,6 +195,7 @@ def scale_dependent_statistical_property(
                 func,
                 n=n,
                 distance=existing_distances,
+                reliable=reliable,
                 **kwargs,
             )
             # Append results to our return values. (Note: do not reuse the
