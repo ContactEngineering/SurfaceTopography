@@ -34,10 +34,12 @@ import time
 import tracemalloc
 import zipfile
 
+import numpy as np
 import pytest
 
 from SurfaceTopography.Exceptions import CorruptFile
 from SurfaceTopography.IO import EZDReader, NMMReader, OPDxReader, XYZReader
+from SurfaceTopography.IO.binary import BinaryArray, _read_exactly
 from SurfaceTopography.IO.MNT import _decode_block_array
 from SurfaceTopography.IO.OPDx import DEKTAK_STRING, DEKTAK_STRING_LIST, MAGIC
 
@@ -252,3 +254,26 @@ def test_nmm_line_length_beyond_the_data(file_format_examples, tmp_path):
             reader.topography()
 
     assert _peak_allocation(read) < 256 * 1024**2
+
+
+def test_declared_block_longer_than_the_file(tmp_path):
+    # Reading from a file allocates the length asked for before reading
+    path = tmp_path / "block.bin"
+    path.write_bytes(bytes(100))
+    with open(path, "rb") as f:
+        _refuses_cheaply(lambda: _read_exactly(f, 4 * GiB))
+
+
+@pytest.mark.parametrize("shape", [
+    (2**16, 2**16),  # 32 GiB of doubles
+    (2**33, 2**33),  # overflows int64 to zero
+    (-1, 10),  # negative, read the rest of the file
+], ids=["32 GiB", "overflow", "negative"])
+def test_declared_array_shape_beyond_the_file(tmp_path, shape):
+    path = tmp_path / "array.bin"
+    path.write_bytes(bytes(1000))
+    array = BinaryArray("heights", shape, np.dtype("<f8"))
+    with open(path, "rb") as f:
+        _refuses_cheaply(lambda: array.read(f, {}))
+    with open(path, "rb") as f:
+        _refuses_cheaply(lambda: array.from_stream(f, {}))

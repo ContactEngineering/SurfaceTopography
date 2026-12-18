@@ -23,6 +23,7 @@
 #
 
 import inspect
+import io
 import math
 import numbers
 import os
@@ -59,9 +60,24 @@ def _identity(x):
 def _read_exactly(stream_obj, size):
     """
     Read `size` bytes from the stream; raise `CorruptFile` if the stream
-    ends before (i.e. the file is truncated).
+    ends before (i.e. the file is truncated), or if `size` is negative.
+
+    Reading from a file allocates the size asked for before reading, so
+    for a file the size is checked against what is left of it first. Other
+    streams (in memory, archive members, gzip) return no more than they
+    hold, and the size of a gzip stream is not that of its file.
     """
     size = int(size)
+    if size < 0:
+        raise CorruptFile(f"A data block declares a negative size ({size}).")
+    if type(stream_obj) in (io.BufferedReader, io.FileIO):
+        file_size = os.fstat(stream_obj.fileno()).st_size
+        if stream_obj.tell() + size > file_size:
+            raise CorruptFile(
+                f"A data block declares {size} bytes, but the file has "
+                f"{file_size - stream_obj.tell()} bytes left; it is probably "
+                f"truncated."
+            )
     data = stream_obj.read(size)
     if len(data) < size:
         raise CorruptFile(
@@ -350,6 +366,18 @@ class BinaryStructure(LayoutWithNameBase):
             return {name: local_context}
 
 
+def _array_size(shape, dtype):
+    """
+    Size in bytes of an array of the declared shape. Multiplies Python
+    integers, which cannot overflow as NumPy's can; negative dimensions
+    raise `CorruptFile`.
+    """
+    shape = [int(n) for n in np.atleast_1d(shape)]
+    if any(n < 0 for n in shape):
+        raise CorruptFile(f"An array declares a negative dimension: {shape}.")
+    return math.prod(shape) * dtype.itemsize
+
+
 class BinaryArray:
     def __init__(self, name, shape, dtype, conversion_fun=_identity, mask_fun=None):
         """
@@ -427,7 +455,10 @@ class BinaryArray:
 
         file_pos = stream_obj.tell()
 
-        stream_obj.seek(np.prod(shape) * dtype.itemsize, os.SEEK_CUR)
+        nb_bytes = _array_size(shape, dtype)
+        if type(stream_obj) in (io.BufferedReader, io.FileIO):
+            check_stream_size(stream_obj, file_pos + nb_bytes)
+        stream_obj.seek(nb_bytes, os.SEEK_CUR)
 
         return {self.name(context): ReaderProxy(self, context, file_pos)}
 
@@ -456,7 +487,7 @@ class BinaryArray:
         else:
             dtype = self._dtype
 
-        buffer = _read_exactly(stream_obj, np.prod(shape) * dtype.itemsize)
+        buffer = _read_exactly(stream_obj, _array_size(shape, dtype))
         arr = np.frombuffer(buffer, dtype=dtype).reshape(shape)
         if self._mask_fun is not None:
             arr = np.ma.masked_array(arr, mask=self._mask_fun(arr, context))
