@@ -61,6 +61,8 @@ import os
 import re
 import shutil
 import tempfile
+import threading
+import weakref
 import zipfile
 import zlib
 
@@ -81,9 +83,9 @@ CHUNK_SIZE = 1024**2
 # Most zipfile decompresses ahead of what it returns, into its buffer
 _READ_AHEAD = getattr(zipfile.ZipExtFile, "MIN_READ_SIZE", 4096)
 
-# Copies of archive members (`read_member_into_file`) are held in memory up
-# to this size, and in a temporary file beyond
-SPOOL_IN_MEMORY_SIZE = 64 * 1024**2
+# Copies of archive members (`MemberCopies`) are held in memory up to this
+# size, and in a temporary file beyond
+COPY_IN_MEMORY_SIZE = 64 * 1024**2
 
 _ALWAYS_ALLOWED_METHODS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
 
@@ -349,36 +351,72 @@ def open_zip(fobj):
     return zip_file
 
 
-class _MemberCopy(tempfile.SpooledTemporaryFile):
-    """Temporary file holding a copy of an archive member, named like the
-    member stream (readers built on tifffile, for one, use the name)."""
+class _Copy:
+    """Decompressed copy of an archive member, held in memory or in a
+    temporary file. The file is removed once the copy and every handle on it
+    are gone."""
 
-    def __init__(self, name):
-        super().__init__(max_size=SPOOL_IN_MEMORY_SIZE)
-        self._member_name = name
-
-    @property
-    def name(self):
-        return self._member_name
-
-
-def read_member_into_file(zip_file, name):
-    """
-    Copy of the member `name` of an archive opened with `open_zip`, as a
-    temporary file positioned at its start (held in memory up to
-    `SPOOL_IN_MEMORY_SIZE`). For readers that may seek around in a member,
-    such as format detection or an archive inside the archive: the member is
-    decompressed, and counted against the archive's limit, once.
-    """
-    with zip_file.open(name) as member:
-        copy = _MemberCopy(member.name)
+    def __init__(self, member, size):
+        self.name = member.name
+        self._data = None
+        self._path = None
+        if size <= COPY_IN_MEMORY_SIZE:
+            self._data = member.read()
+            return
+        fd, path = tempfile.mkstemp(prefix="SurfaceTopography-")
         try:
-            shutil.copyfileobj(member, copy, CHUNK_SIZE)
-            copy.seek(0)
+            with os.fdopen(fd, "wb") as copy:
+                shutil.copyfileobj(member, copy, CHUNK_SIZE)
         except BaseException:
-            copy.close()
+            os.remove(path)
             raise
-    return copy
+        self._path = path
+        weakref.finalize(self, os.remove, path)
+
+    def open(self):
+        if self._path is None:
+            # Shares the data of the copy until written to
+            handle = io.BytesIO(self._data)
+            handle.name = self.name
+        else:
+            raw = io.FileIO(self._path, "r")
+            raw.name = self.name
+            handle = io.BufferedReader(raw)
+        # Keeps the copy, and its file, while the handle is in use
+        handle._copy = self
+        return handle
+
+
+class MemberCopies:
+    """
+    Copies of archive members for readers that open a member several times
+    in a row, such as format detection followed by the reader. The member is
+    decompressed, and counted against the archive's limit, once; each
+    `open` returns a handle of its own on the copy, positioned at its start
+    and named like the member (readers built on tifffile, for one, use the
+    name).
+
+    Only the copy of the member opened last is kept, in memory up to
+    `COPY_IN_MEMORY_SIZE` and in a temporary file beyond, so that reading
+    the measurements of a container one after the other holds one copy at a
+    time.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._name = None
+        self._copy = None
+
+    def open(self, name, open_archive):
+        """Handle on a copy of the member `name` of the archive that the
+        context manager `open_archive()` opens with `open_zip`."""
+        with self._lock:
+            if self._copy is None or self._name != name:
+                self._copy = None
+                with open_archive() as zip_file, zip_file.open(name) as member:
+                    self._copy = _Copy(member, zip_file.getinfo(name).file_size)
+                self._name = name
+            return self._copy.open()
 
 
 def zstd_stream(stream_obj):

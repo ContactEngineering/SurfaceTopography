@@ -34,7 +34,7 @@ import yaml
 from pydantic import ValidationError
 
 from ...Exceptions import CorruptFile, FileFormatMismatch
-from ...IO.limits import open_zip, read_member_into_file
+from ...IO.limits import MemberCopies, open_zip
 from ...Version import __version__
 from ..SurfaceContainer import LazySurfaceContainer, SurfaceContainer
 from .Reader import ContainerMember, ContainerReaderBase
@@ -49,15 +49,16 @@ from .Schema import (
 
 
 class CEFileOpener(object):
-    def __init__(self, zipname, filename):
+    def __init__(self, zipname, filename, copies=None):
         self._zipname = zipname
         self._filename = filename
+        self._copies = MemberCopies() if copies is None else copies
 
     def __call__(self):
-        # A copy of the member, so that format detection and readers can
-        # seek in it without decompressing it again each time
-        with open_zip(self._zipname) as zip_file:
-            return read_member_into_file(zip_file, self._filename)
+        # A copy of the member, made once for format detection and the
+        # reader, which open the member several times in a row
+        return self._copies.open(self._filename,
+                                 lambda: open_zip(self._zipname))
 
 
 class _ReadTopography(object):
@@ -239,6 +240,8 @@ class CEReader(ContainerReaderBase):
                     f"'{LEGACY_METADATA_FILENAME}'."
                 )
 
+        # The measurements share one copy at a time
+        copies = MemberCopies()
         for surf_meta in meta["surfaces"]:
             readers = []
             members = []
@@ -257,7 +260,8 @@ class CEReader(ContainerReaderBase):
                 if datafile_key is None:
                     raise CorruptFile("Could not detect data file.")
 
-                opener = CEFileOpener(self._fn, datafiles[datafile_key])
+                opener = CEFileOpener(self._fn, datafiles[datafile_key],
+                                      copies)
 
                 readers += [
                     _ReadTopography(

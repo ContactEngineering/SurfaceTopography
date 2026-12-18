@@ -29,9 +29,12 @@ than it declares; the readers refuse such files instead of exhausting memory.
 The limits have defaults and can be set with environment variables.
 """
 
+import collections
+import gc
 import io
 import os
 import struct
+import tempfile
 import tracemalloc
 import zipfile
 import zlib
@@ -63,10 +66,11 @@ from SurfaceTopography.IO import (
 from SurfaceTopography.IO.binary import ZlibBlockChain
 from SurfaceTopography.IO.common import is_binary_stream
 from SurfaceTopography.IO.expr import _FUNCTIONS as FUNCTIONS
+from SurfaceTopography.IO import limits
 from SurfaceTopography.IO.limits import (
     LimitSettingError,
+    MemberCopies,
     open_zip,
-    read_member_into_file,
     zlib_decompress,
 )
 from SurfaceTopography.IO.MNT import _decode_block_array
@@ -701,17 +705,101 @@ def test_measurement_in_a_container_is_charged_once(zag_file, monkeypatch):
     assert opened[0].nb_grid_pts is not None
 
 
-def test_member_copy_reads_like_the_member():
+@pytest.fixture(params=["ce", "zag"])
+def container_with_two_measurements(request, file_format_examples, tmp_path):
+    if request.param == "ce":
+        return os.path.join(file_format_examples, "container-2.zip")
+    with open(os.path.join(file_format_examples, "zon-1.zon"), "rb") as f:
+        payload = f.read()
+    return str(build_zag(tmp_path / "zag-2.zag",
+                         [{"payload": payload}, {"payload": payload}]))
+
+
+def _read_all(path, after_each=None):
+    for container in read_container(path):
+        for topography in container:
+            topography.heights()
+            if after_each is not None:
+                after_each()
+
+
+def test_container_opens_each_member_once(container_with_two_measurements,
+                                          monkeypatch):
+    # Format detection, the reader's constructor and topography() each open
+    # a measurement; it is decompressed from the container once
+    path = container_with_two_measurements
+    counts = collections.Counter()
+    zip_open = zipfile.ZipFile.open
+
+    def counting_open(self, name, *args, **kwargs):
+        if self.filename == path:
+            counts[getattr(name, "filename", name)] += 1
+        return zip_open(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", counting_open)
+    _read_all(path)
+    assert counts and max(counts.values()) == 1, counts
+
+
+def test_container_keeps_one_copy_at_a_time(container_with_two_measurements,
+                                            monkeypatch, tmp_path):
+    # Copies over the in-memory size go to temporary files: at most one
+    # exists while reading, and none once the container is released
+    tempdir = tmp_path / "tmp"
+    tempdir.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tempdir))
+    monkeypatch.setattr(limits, "COPY_IN_MEMORY_SIZE", 0)
+    nb_files = []
+    _read_all(container_with_two_measurements,
+              lambda: nb_files.append(len(os.listdir(tempdir))))
+    assert nb_files and max(nb_files) <= 1
+    gc.collect()
+    assert os.listdir(tempdir) == []
+
+
+@pytest.mark.parametrize("in_memory_size", [0, 2 * MiB],
+                         ids=["on disk", "in memory"])
+def test_member_copies_read_like_the_member(monkeypatch, in_memory_size):
     # Readers built on tifffile, for one, use the stream's name
+    monkeypatch.setattr(limits, "COPY_IN_MEMORY_SIZE", in_memory_size)
     data = os.urandom(MiB)
-    with open_zip(_zip({"dir/a.tif": data})) as z:
-        with read_member_into_file(z, "dir/a.tif") as copy, \
-                z.open("dir/a.tif") as member:
-            assert copy.name == member.name == "dir/a.tif"
-            assert is_binary_stream(copy)
-            assert copy.read() == data
-        # The copy was decompressed once
+    archive = _zip({"dir/a.tif": data})
+    copies = MemberCopies()
+    first = copies.open("dir/a.tif", lambda: open_zip(archive))
+    second = copies.open("dir/a.tif", lambda: open_zip(archive))
+    with first, second:
+        assert first.name == second.name == "dir/a.tif"
+        assert is_binary_stream(first)
+        assert first.read(10) == data[:10]
+        # Each handle has a position of its own
+        assert second.read() == data
+        first.close()
+        second.seek(5)
+        assert second.read(5) == data[5:10]
+    with copies.open("dir/a.tif", lambda: pytest.fail("Copied again")) as third:
+        assert third.read() == data
+
+
+def test_member_copies_are_charged_once():
+    archive = _zip({"a": os.urandom(MiB)})
+    with open_zip(archive) as z:
+        copies = MemberCopies()
+        for _ in range(3):
+            copies.open("a", lambda: _not_closing(z)).close()
         assert z.nb_decompressed == MiB
+
+
+class _not_closing:
+    """Context manager handing out an archive without closing it."""
+
+    def __init__(self, archive):
+        self._archive = archive
+
+    def __enter__(self):
+        return self._archive
+
+    def __exit__(self, *exc):
+        return False
 
 
 def test_zag_opener_closes_the_file_when_refused(zag_file, monkeypatch):

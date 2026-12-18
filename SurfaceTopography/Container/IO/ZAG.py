@@ -47,6 +47,7 @@
 # SOFTWARE.
 #
 
+import contextlib
 import logging
 import ntpath
 import os
@@ -54,7 +55,7 @@ import os
 import defusedxml.ElementTree as ElementTree
 
 from ...Exceptions import CorruptFile, FileFormatMismatch
-from ...IO.limits import open_zip, read_member_into_file
+from ...IO.limits import MemberCopies, open_zip
 from ..SurfaceContainer import LazySurfaceContainer
 from .Reader import ContainerMember, ContainerReaderBase
 
@@ -70,22 +71,29 @@ class ZAGFileOpener(object):
     as a context manager by `read_container`).
     """
 
-    def __init__(self, fobj, filename):
+    def __init__(self, fobj, filename, copies=None):
         self._fobj = fobj  # file name or stream
         self._filename = filename
+        self._copies = MemberCopies() if copies is None else copies
 
     def __call__(self):
         # `ZipFile` automatically skips the ZAG header (magic + BMP
         # thumbnail) preceding the ZIP archive, since ZIP archives are
         # located through their central directory at the end of the file.
         #
-        # A copy of the member is returned, so that format detection and
-        # readers can seek in it without decompressing it again each time
+        # A copy of the member is returned, made once for format detection
+        # and the reader, which open the member several times in a row
+        return self._copies.open(self._filename, self._open_archive)
+
+    @contextlib.contextmanager
+    def _open_archive(self):
         if hasattr(self._fobj, "read"):
             with open_zip(self._fobj) as zip_file:
-                return read_member_into_file(zip_file, self._filename)
-        with open(self._fobj, "rb") as rawfile, open_zip(rawfile) as zip_file:
-            return read_member_into_file(zip_file, self._filename)
+                yield zip_file
+        else:
+            with open(self._fobj, "rb") as rawfile, \
+                    open_zip(rawfile) as zip_file:
+                yield zip_file
 
 
 class _ReadZONTopography(object):
@@ -187,6 +195,8 @@ class ZAGReader(ContainerReaderBase):
 
             readers = []
             members = []
+            # The measurements share one copy at a time
+            copies = MemberCopies()
             with open_zip(f) as z:
                 # Parse inventory
                 root = ElementTree.parse(z.open(self._INVENTORY_UUID)).getroot()
@@ -238,6 +248,7 @@ class ZAGReader(ContainerReaderBase):
                             opener = ZAGFileOpener(
                                 self._fobj,
                                 f"{data_uuid}/{data_path}/{self._ZON_UUID}",
+                                copies,
                             )
                             members += [
                                 ContainerMember(
