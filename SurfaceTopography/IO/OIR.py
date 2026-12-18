@@ -32,8 +32,6 @@ from zipfile import ZipFile
 
 import dateutil.parser
 import numpy as np
-import xmltodict
-
 from ..Exceptions import (
     CorruptFile,
     FileFormatMismatch,
@@ -43,7 +41,7 @@ from ..Exceptions import (
 from ..Support.UnitConversion import get_unit_conversion_factor, mangle_length_unit_utf8
 from ..UniformLineScanAndTopography import Topography
 from .binary import BinaryStructure, Convert, RawBuffer, Validate
-from .common import OpenFromAny
+from .common import OpenFromAny, parse_xml_dict
 from .Reader import (
     ChannelInfo,
     CompoundLayout,
@@ -56,7 +54,7 @@ from .Reader import (
     While,
 )
 
-XML = Convert(xmltodict.parse)
+XML = Convert(parse_xml_dict)
 
 
 class OirChunkType(IntEnum):

@@ -30,7 +30,7 @@ import re
 import dateutil.parser
 import numpy as np
 
-from ..Exceptions import MetadataAlreadyFixedByFile
+from ..Exceptions import ForbiddenXMLFeature, MetadataAlreadyFixedByFile
 from ..NonuniformLineScan import NonuniformLineScan
 from ..Support.UnitConversion import get_unit_conversion_factor
 from ..UniformLineScanAndTopography import UniformLineScan
@@ -90,6 +90,15 @@ latter are reported as metadata.
         """
 
         import openpyxl
+        from defusedxml import DefusedXmlException
+
+        # openpyxl refuses XML entities only when it parses with defusedxml,
+        # which OPENPYXL_DEFUSEDXML=False switches off
+        if not openpyxl.DEFUSEDXML:
+            raise RuntimeError(
+                "openpyxl parses without defusedxml (OPENPYXL_DEFUSEDXML is "
+                "set to False); Excel files are not read without it."
+            )
 
         if callable(fobj):
             fobj = fobj()
@@ -101,6 +110,17 @@ latter are reported as metadata.
         except openpyxl.utils.exceptions.InvalidFileException as exc:
             # reraise openpyxl exceptions as IOError
             raise IOError(exc)
+        except Exception as exc:
+            # openpyxl wraps defusedxml's refusal in errors of its own
+            cause = exc
+            while cause is not None:
+                if isinstance(cause, DefusedXmlException):
+                    raise ForbiddenXMLFeature(
+                        f"XML in the file declares entities, which the readers "
+                        f"refuse ({cause})."
+                    ) from exc
+                cause = cause.__cause__ or cause.__context__
+            raise
         else:
             _x_cells, _h_cells = _data["E:F"]
             _x = np.array([cell.value for cell in _x_cells if cell.value is not None])
