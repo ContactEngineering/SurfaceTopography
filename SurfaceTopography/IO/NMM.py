@@ -172,6 +172,23 @@ DAT files per scan line. Each scan is reported as a separate channel.
             self._nb_scans = int(self._metadata["Scan field"]["Number of scans"])
             self._nb_lines = int(self._metadata["Scan field"]["Number of lines"])
 
+            # Each line of each scan is stored in a data file of its own
+            nb_data_files = sum(
+                1
+                for fn in filenames
+                if fn.startswith(f"{self._prefix}_") and fn.endswith(".dat")
+            )
+            if (
+                self._nb_scans < 0
+                or self._nb_lines < 0
+                or self._nb_scans * self._nb_lines > nb_data_files
+            ):
+                raise CorruptFile(
+                    f"The scan procedure describes {self._nb_scans} scans of "
+                    f"{self._nb_lines} lines, but the archive holds "
+                    f"{nb_data_files} data files."
+                )
+
             physical_size_x, xunit1 = self._parse_value_and_unit(
                 self._metadata["Scan field"]["Scan line length"]
             )
