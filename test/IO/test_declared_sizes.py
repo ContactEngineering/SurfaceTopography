@@ -1,0 +1,119 @@
+#
+# Copyright 2026 Lars Pastewka
+#
+# ### MIT license
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+#
+"""
+Files whose headers, or data, declare sizes or counts that the file cannot
+back up must be refused as corrupt, without allocating memory or looping
+according to the declared numbers first.
+"""
+
+import io
+import struct
+import tracemalloc
+import zipfile
+
+import pytest
+
+from SurfaceTopography.Exceptions import CorruptFile
+from SurfaceTopography.IO import EZDReader, NMMReader, OPDxReader, XYZReader
+from SurfaceTopography.IO.MNT import _decode_block_array
+from SurfaceTopography.IO.OPDx import DEKTAK_STRING_LIST, MAGIC
+
+GiB = 1024**3
+
+
+def _peak_allocation(function):
+    """Peak memory allocated while calling `function`, in bytes."""
+    tracemalloc.start()
+    try:
+        function()
+    finally:
+        _, peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+    return peak
+
+
+def _refuses_cheaply(function):
+    """Assert that `function` raises `CorruptFile` without allocating more
+    than a few MiB."""
+    def call():
+        with pytest.raises(CorruptFile):
+            function()
+
+    assert _peak_allocation(call) < 16 * 1024**2
+
+
+def test_xyz_grid_spacing_that_needs_a_huge_grid(tmp_path):
+    # The grid is derived from the spacing of the points: two points 1 um
+    # apart and a third 1 mm away would need a grid of 10^9 cells per row
+    path = tmp_path / "points.txt"
+    path.write_text("0 0 1\n1e-6 0 2\n1000 0 3\n"
+                    "0 1 4\n1e-6 1 5\n1000 1 6\n")
+    _refuses_cheaply(lambda: XYZReader(str(path)))
+
+
+def _opdx_name(name):
+    return struct.pack("<I", len(name)) + name
+
+
+def test_opdx_string_list_beyond_the_end_of_the_file():
+    # A string list declares 100 bytes of strings, and the file ends
+    data = (MAGIC + _opdx_name(b"list") + bytes([DEKTAK_STRING_LIST])
+            + _opdx_name(b"type") + bytes([1, 100]))
+    _refuses_cheaply(lambda: OPDxReader(io.BytesIO(data)))
+
+
+def test_ezd_channel_count_beyond_the_header():
+    # A group declares 10^18 channels, none of which is described
+    header = ("[DataSet]\r\n"
+              "GroupCount=1\r\n"
+              "Gr0-Count=1000000000000000000\r\n"
+              "[DataSet-Info]\r\n"
+              "Date=01-01-2020\r\n"
+              "Time=00:00:00\r\n")
+    data = header.encode("latin-1") + b"#!"
+    _refuses_cheaply(lambda: EZDReader(io.BytesIO(data)))
+
+
+@pytest.mark.parametrize("nb_bytes", [4 * GiB, 2**63], ids=["4 GiB", "2^63"])
+def test_mnt_array_size_beyond_its_blocks(nb_bytes):
+    # The array declares its size; no block backs it up
+    data = struct.pack("<Q", nb_bytes)
+    _refuses_cheaply(lambda: _decode_block_array(data, 1))
+
+
+def test_nmm_scan_count_beyond_the_archive(file_format_examples, tmp_path):
+    # The archive holds the data of one scan, its description claims 10^12
+    source = zipfile.ZipFile(f"{file_format_examples}/nmm-1.zip")
+    path = tmp_path / "scans.zip"
+    with zipfile.ZipFile(path, "w") as z:
+        for info in source.infolist():
+            data = source.read(info.filename)
+            if info.filename == "0deg/profile_1mm_10ums.dsc":
+                text = data.decode("utf-8")
+                assert "Number of scans  : 1" in text
+                data = text.replace("Number of scans  : 1",
+                                    "Number of scans  : 1000000000000"
+                                    ).encode("utf-8")
+            z.writestr(info, data)
+    _refuses_cheaply(lambda: NMMReader(str(path)).channels)
