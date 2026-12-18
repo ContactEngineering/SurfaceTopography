@@ -72,6 +72,23 @@ def test_xyz_grid_spacing_that_needs_a_huge_grid(tmp_path):
     _refuses_cheaply(lambda: XYZReader(str(path)))
 
 
+def test_xyz_bins_that_need_a_grid_larger_than_the_points(tmp_path):
+    # Four clusters of points around the corners of a unit square: two
+    # columns and two rows with equal numbers of points each, as on a
+    # regular grid, but the counts make a grid of 3000 x 3000 cells for
+    # 6000 points
+    nb_per_cluster = 1500
+    lines = []
+    for x0, y0 in ((0, 0), (1, 0), (0, 1), (1, 1)):
+        lines += [f"{x0} {y0} 1"]
+        for k in range(1, nb_per_cluster):
+            d = 0.01 + 0.38 * k / nb_per_cluster
+            lines += [f"{x0 + d} {y0 + d / 2} 1"]
+    path = tmp_path / "clusters.txt"
+    path.write_text("\n".join(lines) + "\n")
+    _refuses_cheaply(lambda: XYZReader(str(path)))
+
+
 def _opdx_name(name):
     return struct.pack("<I", len(name)) + name
 

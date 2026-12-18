@@ -646,6 +646,14 @@ The reader supports parsing HFM and Dektak header information.
             if not np.all(n == nx):
                 raise CorruptFile("XYZ file does not contain a regular grid: unequal number of y-values per column.")
 
+            # A regular grid has one point per cell; equal numbers of points
+            # per column and row alone allow far more cells than points
+            if nx * ny != len(z):
+                raise CorruptFile(
+                    f"XYZ file does not contain a regular grid: {len(z)} points "
+                    f"do not fill a grid of {nx} x {ny} cells."
+                )
+
             # Sort data into bins.
             data = np.zeros((nx, ny))
             data[binx, biny] = z
