@@ -521,6 +521,145 @@ def test_mnt_block_decompresses_no_further_than_it_declares():
 # What reading and seeking are charged to an archive's budget
 #
 
+def _member(z, name="a"):
+    return z.open(name)
+
+
+@pytest.mark.parametrize("compression", [zipfile.ZIP_STORED,
+                                         zipfile.ZIP_DEFLATED],
+                         ids=["stored", "deflated"])
+def test_reading_charges_what_it_returns(compression):
+    data = os.urandom(4 * MiB)
+    with open_zip(_zip({"a": data}, compression)) as z, _member(z) as m:
+        assert z.nb_decompressed == 0
+        m.read(MiB + 5)
+        assert z.nb_decompressed == MiB + 5
+        m.read()
+        assert z.nb_decompressed == 4 * MiB
+
+
+@pytest.mark.parametrize("compression", [zipfile.ZIP_STORED,
+                                         zipfile.ZIP_DEFLATED],
+                         ids=["stored", "deflated"])
+def test_seeking_forwards_charges_the_distance(compression):
+    with open_zip(_zip({"a": os.urandom(4 * MiB)}, compression)) as z:
+        with _member(z) as m:
+            m.seek(3 * MiB)
+            assert z.nb_decompressed == 3 * MiB
+
+
+@pytest.mark.parametrize("compression", [zipfile.ZIP_STORED,
+                                         zipfile.ZIP_DEFLATED],
+                         ids=["stored", "deflated"])
+def test_seeking_backwards_charges_the_data_read_again(compression):
+    # zipfile seeks back by reading again from the start of the member, and
+    # discards what it had read ahead
+    read_ahead = zipfile.ZipExtFile.MIN_READ_SIZE
+    with open_zip(_zip({"a": os.urandom(4 * MiB)}, compression)) as z:
+        with _member(z) as m:
+            m.read(3 * MiB)
+            m.seek(2 * MiB)
+            assert z.nb_decompressed == 3 * MiB + 2 * MiB + read_ahead
+
+
+def test_seeking_to_the_end_of_a_member_charges_only_the_member():
+    # Seeks are clamped to the member's declared size
+    with open_zip(_zip({"a": os.urandom(MiB)})) as z, _member(z) as m:
+        m.seek(10 * MiB)
+        assert z.nb_decompressed == MiB
+
+
+class _CountingDecompressor:
+    """Wraps a zipfile decompressor and counts the bytes it produces."""
+
+    def __init__(self, decompressor, counter):
+        self._decompressor = decompressor
+        self._counter = counter
+
+    def decompress(self, *args):
+        data = self._decompressor.decompress(*args)
+        self._counter["bytes"] += len(data)
+        return data
+
+    def flush(self, *args):
+        data = self._decompressor.flush(*args)
+        self._counter["bytes"] += len(data)
+        return data
+
+    def __getattr__(self, name):
+        return getattr(self._decompressor, name)
+
+
+class _CountingFile(io.BytesIO):
+    """In-memory file that counts the bytes read from it."""
+
+    def __init__(self, data, counter):
+        super().__init__(data)
+        self._counter = counter
+
+    def read(self, *args):
+        data = super().read(*args)
+        self._counter["bytes"] += len(data)
+        return data
+
+
+@pytest.mark.parametrize("compression", [zipfile.ZIP_STORED,
+                                         zipfile.ZIP_DEFLATED],
+                         ids=["stored", "deflated"])
+def test_charges_keep_up_with_what_zipfile_does(monkeypatch, compression):
+    # Counts what zipfile actually decompresses (deflated members) or reads
+    # (stored members), and checks after each operation that the charge is
+    # not behind it. zipfile reads ahead of what it returns by at most
+    # MIN_READ_SIZE bytes, kept in its buffer and charged when returned
+    counter = {"bytes": 0}
+    get_decompressor = zipfile._get_decompressor
+
+    def counting_decompressor(compress_type):
+        decompressor = get_decompressor(compress_type)
+        if decompressor is None:
+            return None
+        return _CountingDecompressor(decompressor, counter)
+
+    monkeypatch.setattr(zipfile, "_get_decompressor", counting_decompressor)
+    data = os.urandom(2 * MiB) + bytes(2 * MiB)
+    archive = _zip({"a": data}, compression)
+    if compression == zipfile.ZIP_STORED:
+        # Count the bytes read for a stored member, not for a deflated one
+        archive = _CountingFile(archive.getvalue(), counter)
+    read_ahead = zipfile.ZipExtFile.MIN_READ_SIZE
+
+    operations = [
+        lambda m: m.read(10),
+        lambda m: m.read(MiB + 3),
+        *[lambda m: (m.seek(-4, io.SEEK_CUR), m.read(4))] * 20,
+        lambda m: m.seek(3 * MiB),
+        lambda m: m.seek(100),
+        lambda m: m.read(1000),
+        lambda m: m.peek(50),
+        lambda m: m.readline(),
+        lambda m: m.seek(0, io.SEEK_END),
+        lambda m: m.seek(MiB),
+        lambda m: m.read(),
+    ]
+    with open_zip(archive) as z, z.open("a") as m:
+        if compression == zipfile.ZIP_STORED:
+            # Not counting the reading of the archive's directory and the
+            # member's header
+            counter["bytes"] = 0
+        for index, operation in enumerate(operations):
+            operation(m)
+            assert counter["bytes"] <= z.nb_decompressed + read_ahead, \
+                f"Charge behind after operation {index}"
+
+
+def test_peeking_charges_what_it_may_decompress():
+    with open_zip(_zip({"a": os.urandom(4 * MiB)})) as z, _member(z) as m:
+        m.peek(100)
+        assert z.nb_decompressed == 100
+        m.peek(10**9)
+        assert z.nb_decompressed == 100 + MiB
+
+
 def test_peeking_is_bounded():
     # A member declaring 100 bytes that decompresses to 64 MiB
     archive = _declare_size(_zip({"a": bytes(64 * MiB)}), 100)

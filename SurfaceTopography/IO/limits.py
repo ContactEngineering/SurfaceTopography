@@ -40,9 +40,9 @@ when an archive is opened:
     (Default: 5 GiB)
 ``SURFACETOPOGRAPHY_MAX_ARCHIVE_SIZE``
     Largest uncompressed size all members of an archive may declare
-    together, in bytes, and the most a reader may decompress from one opened
-    archive, counting members read more than once each time. (Default:
-    5 GiB)
+    together, in bytes. Also the most a reader may decompress from one
+    opened archive: this counts work rather than memory, as data read again
+    (a member read twice, a seek back) counts each time. (Default: 5 GiB)
 ``SURFACETOPOGRAPHY_MAX_DECOMPRESSED_SIZE``
     Largest size, in bytes, that a compressed stream inside a file (zstd or
     zlib, e.g. in ZON or MNT files) may decompress to. (Default: 5 GiB)
@@ -72,6 +72,9 @@ DEFAULT_MAX_DECOMPRESSED_SIZE = 5 * _GiB
 
 # Most a member stream asks zipfile to decompress at a time
 CHUNK_SIZE = 1024**2
+
+# Most zipfile decompresses ahead of what it returns, into its buffer
+_READ_AHEAD = getattr(zipfile.ZipExtFile, "MIN_READ_SIZE", 4096)
 
 _ALWAYS_ALLOWED_METHODS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
 
@@ -125,6 +128,11 @@ class _Budget:
         self._limit = limit
         self._what = what
         self._used = 0
+
+    @property
+    def used(self):
+        """Bytes charged so far."""
+        return self._used
 
     def charge(self, nb_bytes):
         self._used += nb_bytes
@@ -211,7 +219,11 @@ class _BoundedStream(io.BufferedIOBase):
 
     def seek(self, offset, whence=io.SEEK_SET):
         # zipfile seeks by decompressing up to the new position: from the
-        # current position forwards, or from the start backwards
+        # current position forwards, or from the start backwards, where it
+        # also discards what it had read ahead. Charging that never
+        # undercounts; it overcounts seeks that zipfile makes without
+        # decompressing (within the data it last read, or forwards in a
+        # stored member)
         position = self._member.tell()
         if whence == io.SEEK_SET:
             target = offset
@@ -232,7 +244,10 @@ class _BoundedStream(io.BufferedIOBase):
                     break
             return self._member.tell()
         target = max(0, min(target, self._size))
-        self._budget.charge(target - position if target >= position else target)
+        if target >= position:
+            self._budget.charge(target - position)
+        else:
+            self._budget.charge(target + _READ_AHEAD)
         return self._member.seek(offset, whence)
 
     def close(self):
@@ -248,6 +263,12 @@ class _LimitedZipFile(zipfile.ZipFile):
     def _set_limits(self, budget, methods):
         self._budget = budget
         self._allowed_methods = methods
+
+    @property
+    def nb_decompressed(self):
+        """Bytes decompressed, or read again, from this archive so far, as
+        counted against its limit."""
+        return self._budget.used
 
     def open(self, name, mode="r", pwd=None, *, force_zip64=False):
         if mode != "r":
