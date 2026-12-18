@@ -642,6 +642,9 @@ def _read_string_list(stream):
     _read_name(stream)  # typename, we discard this information
     length = _read_varlen(stream)
     start = stream.tell()
+    # Within the file, each name read moves forward; at its end a read
+    # returns nothing and the loop would not end
+    check_stream_size(stream, start + length)
     data = []
     while stream.tell() < start + length:
         s = _read_name(stream)
