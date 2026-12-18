@@ -38,7 +38,7 @@ import pytest
 from SurfaceTopography.Exceptions import CorruptFile
 from SurfaceTopography.IO import EZDReader, NMMReader, OPDxReader, XYZReader
 from SurfaceTopography.IO.MNT import _decode_block_array
-from SurfaceTopography.IO.OPDx import DEKTAK_STRING_LIST, MAGIC
+from SurfaceTopography.IO.OPDx import DEKTAK_STRING, DEKTAK_STRING_LIST, MAGIC
 
 GiB = 1024**3
 
@@ -99,6 +99,19 @@ def test_opdx_string_list_beyond_the_end_of_the_file():
     data = (MAGIC + _opdx_name(b"list") + bytes([DEKTAK_STRING_LIST])
             + _opdx_name(b"type") + bytes([1, 100]))
     _refuses_cheaply(lambda: OPDxReader(io.BytesIO(data)))
+
+
+@pytest.mark.parametrize("item", [
+    # An item whose name is 4 GiB long
+    struct.pack("<I", 0xFFFFFFF0),
+    # A string item 4 GiB long
+    _opdx_name(b"text") + bytes([DEKTAK_STRING, 4]) + struct.pack("<I", 0xFFFFFFF0),
+], ids=["name", "string"])
+def test_opdx_text_longer_than_the_file(tmp_path, item):
+    # Reading from a file allocates the length asked for before reading
+    path = tmp_path / "text.opdx"
+    path.write_bytes(MAGIC + item + bytes(100))
+    _refuses_cheaply(lambda: OPDxReader(str(path)))
 
 
 def test_ezd_channel_count_beyond_the_header():

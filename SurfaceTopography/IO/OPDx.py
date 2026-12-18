@@ -598,16 +598,27 @@ def read_dimension2d_content(stream):
     return DektakUnit(name, symbol, value, extra), divisor
 
 
+# Reading from a file allocates the length asked for before reading it;
+# lengths above this are first checked against the size of the file
+_CHECK_LENGTH_ABOVE = 1024**2
+
+
+def _read_bytes(stream, length):
+    if length is not None and length > _CHECK_LENGTH_ABOVE:
+        check_stream_size(stream, stream.tell() + length)
+    return stream.read(length)
+
+
 def _read_name(stream):
     # Names always have a size of 4 bytes
     length = _read_scalar(stream, "<u4")
-    return stream.read(length).decode("utf-8")
+    return _read_bytes(stream, length).decode("utf-8")
 
 
 def _read_string(stream):
     # String have variable lengths
     string_length = _read_varlen(stream)
-    return stream.read(string_length).decode("utf-8")
+    return _read_bytes(stream, string_length).decode("utf-8")
 
 
 def _read_scalar(stream, dtype):
@@ -670,7 +681,7 @@ def _read_double_array(stream):
 def _read_type_id(stream):
     _read_name(stream)  # typename, we discard this information
     length = _read_varlen(stream)
-    return stream.read(length)
+    return _read_bytes(stream, length)
 
 
 def _read_matrix(stream):
