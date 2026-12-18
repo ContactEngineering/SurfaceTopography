@@ -50,6 +50,7 @@ from SurfaceTopography.Container.IO import (
 from SurfaceTopography.Exceptions import (
     CorruptFile,
     DecompressionLimitExceeded,
+    UnsupportedCompressionMethod,
     UnsupportedFormatFeature,
 )
 from SurfaceTopography.IO import (
@@ -720,6 +721,35 @@ def test_zag_opener_closes_the_file_when_refused(zag_file, monkeypatch):
             opened[0]
         refusals.append(refusal)
     assert len(os.listdir("/proc/self/fd")) == nb_open
+
+
+#
+# Compression methods that are not read
+#
+
+def _rezip(path, destination, compression):
+    """Copy of the archive `path` with every member compressed anew."""
+    with zipfile.ZipFile(path) as source, \
+            zipfile.ZipFile(destination, "w", compression) as target:
+        for info in source.infolist():
+            target.writestr(info.filename, source.read(info))
+    return str(destination)
+
+
+def test_detection_reports_an_unsupported_compression_method(
+        file_format_examples, tmp_path):
+    path = _rezip(os.path.join(file_format_examples, "x3p-1.x3p"),
+                  tmp_path / "bzip2.x3p", zipfile.ZIP_BZIP2)
+    with pytest.raises(UnsupportedCompressionMethod, match="compression"):
+        open_topography(path)
+
+
+def test_container_detection_reports_an_unsupported_compression_method(
+        file_format_examples, tmp_path):
+    path = _rezip(os.path.join(file_format_examples, "container-1.zip"),
+                  tmp_path / "bzip2.zip", zipfile.ZIP_BZIP2)
+    with pytest.raises(UnsupportedCompressionMethod, match="compression"):
+        read_container(path)
 
 
 #

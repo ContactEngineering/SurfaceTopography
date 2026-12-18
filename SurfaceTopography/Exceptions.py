@@ -116,6 +116,16 @@ class DecompressionLimitExceeded(CorruptFile):
     pass
 
 
+class UnsupportedCompressionMethod(UnsupportedFormatFeature):
+    """
+    Raised when a ZIP archive member is compressed with a method that is
+    not read (see `SurfaceTopography.IO.limits`). Like
+    `DecompressionLimitExceeded`, format detection reports it instead of
+    trying other readers.
+    """
+    pass
+
+
 class UnsupportedSchema(ReadFileError):
     """
     Raised when a format description document cannot be executed: its

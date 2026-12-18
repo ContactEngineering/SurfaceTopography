@@ -64,7 +64,10 @@ import tempfile
 import zipfile
 import zlib
 
-from ..Exceptions import DecompressionLimitExceeded, UnsupportedFormatFeature
+from ..Exceptions import (
+    DecompressionLimitExceeded,
+    UnsupportedCompressionMethod,
+)
 
 _GiB = 1024**3
 
@@ -281,7 +284,7 @@ class _LimitedZipFile(zipfile.ZipFile):
             return super().open(name, mode, pwd, force_zip64=force_zip64)
         info = name if isinstance(name, zipfile.ZipInfo) else self.getinfo(name)
         if info.compress_type not in self._allowed_methods:
-            raise UnsupportedFormatFeature(
+            raise UnsupportedCompressionMethod(
                 f"Archive member `{info.filename}` uses compression method "
                 f"{info.compress_type}; only stored and deflated members are "
                 f"read."

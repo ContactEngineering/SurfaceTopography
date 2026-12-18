@@ -42,6 +42,7 @@ from ..Exceptions import (  # noqa: F401
     DecompressionLimitExceeded,
     MetadataAlreadyFixedByFile,
     ReadFileError,
+    UnsupportedCompressionMethod,
 )
 
 from .AL3D import AL3DReader
@@ -283,7 +284,8 @@ def _open_by_detection(fobj, communicator=None, parallel=True):
             continue
         try:
             return _instantiate_reader(reader, fobj, communicator)
-        except (DecompressionLimitExceeded, LimitSettingError):
+        except (DecompressionLimitExceeded, UnsupportedCompressionMethod,
+                LimitSettingError):
             # A limit concerns the file whatever its format
             raise
         except Exception as err:
