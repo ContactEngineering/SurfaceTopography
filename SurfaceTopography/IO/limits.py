@@ -175,8 +175,10 @@ class _BoundedMember(io.BufferedIOBase):
         return self._read_piece(size)
 
     def readinto(self, buffer):
-        data = self.read(len(buffer))
-        buffer[:len(data)] = data
+        # The buffer may hold items of any size, e.g. a NumPy array
+        view = memoryview(buffer).cast("B")
+        data = self.read(view.nbytes)
+        view[:len(data)] = data
         return len(data)
 
     def readline(self, size=-1):

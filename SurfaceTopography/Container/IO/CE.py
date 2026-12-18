@@ -34,6 +34,7 @@ import yaml
 from pydantic import ValidationError
 
 from ...Exceptions import CorruptFile, FileFormatMismatch
+from ...IO.limits import open_zip
 from ...Version import __version__
 from ..SurfaceContainer import LazySurfaceContainer, SurfaceContainer
 from .Reader import ContainerMember, ContainerReaderBase
@@ -53,7 +54,7 @@ class CEFileOpener(object):
         self._filename = filename
 
     def __call__(self):
-        zipfile = ZipFile(self._zipname, mode="r")
+        zipfile = open_zip(self._zipname)
         stream = zipfile.open(self._filename, mode="r")
         # Close the containing ZipFile together with the member stream;
         # otherwise its file descriptor leaks until garbage collection
@@ -215,7 +216,7 @@ class CEReader(ContainerReaderBase):
         self._containers = []
         self._members = []
 
-        with ZipFile(self._fn, "r") as z:
+        with open_zip(self._fn) as z:
             names = set(z.namelist())
             if CONTAINER_METADATA_FILENAME in names:
                 # Strictly validated `index.json`. We convert the validated

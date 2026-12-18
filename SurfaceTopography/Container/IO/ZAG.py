@@ -50,11 +50,11 @@
 import logging
 import ntpath
 import os
-from zipfile import ZipFile
 
 import defusedxml.ElementTree as ElementTree
 
 from ...Exceptions import CorruptFile, FileFormatMismatch
+from ...IO.limits import open_zip
 from ..SurfaceContainer import LazySurfaceContainer
 from .Reader import ContainerMember, ContainerReaderBase
 
@@ -79,11 +79,11 @@ class ZAGFileOpener(object):
         # thumbnail) preceding the ZIP archive, since ZIP archives are
         # located through their central directory at the end of the file.
         if hasattr(self._fobj, "read"):
-            zipfile = ZipFile(self._fobj, "r")
+            zipfile = open_zip(self._fobj)
             close_files = [zipfile]
         else:
             rawfile = open(self._fobj, "rb")
-            zipfile = ZipFile(rawfile, "r")
+            zipfile = open_zip(rawfile)
             close_files = [zipfile, rawfile]
         stream = zipfile.open(self._filename, "r")
         # Close the containing ZipFile (and raw file) together with the
@@ -199,7 +199,7 @@ class ZAGReader(ContainerReaderBase):
 
             readers = []
             members = []
-            with ZipFile(f, "r") as z:
+            with open_zip(f) as z:
                 # Parse inventory
                 root = ElementTree.parse(z.open(self._INVENTORY_UUID)).getroot()
                 if root.tag != self._INVENTORY_TAG:

@@ -35,16 +35,31 @@ import struct
 import tracemalloc
 import zipfile
 
+import numpy as np
 import pytest
 from NuMPI.Testing.Fixtures import serial_only
 
 from SurfaceTopography import open_topography
+from SurfaceTopography.Container.IO import (
+    CEReader,
+    ZAGReader,
+    detect_format,
+    read_container,
+)
 from SurfaceTopography.Exceptions import (
     DecompressionLimitExceeded,
     UnsupportedFormatFeature,
 )
-from SurfaceTopography.IO import X3PReader
+from SurfaceTopography.IO import (
+    NMMReader,
+    NPZReader,
+    POIRReader,
+    QEPReader,
+    X3PReader,
+)
 from SurfaceTopography.IO.limits import LimitSettingError, open_zip
+
+from .test_zag import build_zag
 
 pytestmark = serial_only
 
@@ -209,6 +224,15 @@ def test_member_stream_reads_like_the_original():
         assert member.read() == b""
 
 
+def test_member_stream_reads_into_arrays():
+    # tifffile, for one, reads into NumPy arrays
+    data = np.arange(1000, dtype=np.uint16)
+    with open_zip(_zip({"a": data.tobytes()})) as z, z.open("a") as member:
+        array = np.zeros(1000, dtype=np.uint16)
+        assert member.readinto(array) == data.nbytes
+        np.testing.assert_array_equal(array, data)
+
+
 #
 # The settings
 #
@@ -265,3 +289,92 @@ def test_detection_reports_an_invalid_setting(file_format_examples,
     path = os.path.join(file_format_examples, "x3p-1.x3p")
     with pytest.raises(LimitSettingError):
         open_topography(path)
+
+
+#
+# Readers that open archives themselves
+#
+
+def _limit_below_largest_member(monkeypatch, path):
+    """Set the member limit one byte below the largest member of `path`."""
+    with zipfile.ZipFile(path) as z:
+        largest = max(info.file_size for info in z.infolist())
+    monkeypatch.setenv("SURFACETOPOGRAPHY_MAX_MEMBER_SIZE", str(largest - 1))
+
+
+@pytest.fixture
+def npz_file(tmp_path):
+    path = str(tmp_path / "arrays.npz")
+    np.savez(path, heights=np.random.random((50, 50)))
+    return path
+
+
+@pytest.fixture
+def zag_file(file_format_examples, tmp_path):
+    with open(os.path.join(file_format_examples, "zon-1.zon"), "rb") as f:
+        payload = f.read()
+    return str(build_zag(tmp_path / "zag-1.zag", [{"payload": payload}]))
+
+
+@pytest.fixture(params=[
+    ("npz", NPZReader, True),
+    ("poir-1.poir", POIRReader, True),
+    ("nmm-1.zip", NMMReader, True),
+    ("qep-1.qep", QEPReader, False),
+], ids=["NPZ", "POIR", "NMM", "QEP"])
+def measurement(request, file_format_examples, npz_file):
+    """Path of a file, its reader, and whether `topography()` reopens the
+    archive."""
+    name, reader, reopens = request.param
+    path = npz_file if name == "npz" else \
+        os.path.join(file_format_examples, name)
+    return path, reader, reopens
+
+
+def test_measurement_reader_refuses_member_over_limit(measurement,
+                                                      monkeypatch):
+    path, reader, _ = measurement
+    _limit_below_largest_member(monkeypatch, path)
+    with pytest.raises(DecompressionLimitExceeded, match="member"):
+        reader(path)
+    with pytest.raises(DecompressionLimitExceeded, match="member"):
+        open_topography(path)
+
+
+def test_measurement_reader_checks_when_reopening(measurement, monkeypatch):
+    path, reader, reopens = measurement
+    opened = reader(path)
+    _limit_below_largest_member(monkeypatch, path)
+    if not reopens:
+        pytest.skip(f"{reader.__name__} reads everything when opened")
+    with pytest.raises(DecompressionLimitExceeded, match="member"):
+        opened.topography(physical_sizes=(1.0, 1.0)
+                          if opened.default_channel.physical_sizes is None
+                          else None)
+
+
+@pytest.fixture(params=["ce", "zag"])
+def container(request, file_format_examples, zag_file):
+    if request.param == "ce":
+        return os.path.join(file_format_examples, "container-1.zip"), CEReader
+    return zag_file, ZAGReader
+
+
+def test_container_refuses_member_over_limit(container, monkeypatch):
+    path, reader = container
+    _limit_below_largest_member(monkeypatch, path)
+    with pytest.raises(DecompressionLimitExceeded, match="member"):
+        reader(path)
+    with pytest.raises(DecompressionLimitExceeded, match="member"):
+        detect_format(path)
+    with pytest.raises(DecompressionLimitExceeded, match="member"):
+        read_container(path)
+
+
+def test_container_checks_when_reading_a_measurement(container,
+                                                     monkeypatch):
+    path, _ = container
+    (opened,) = read_container(path)
+    _limit_below_largest_member(monkeypatch, path)
+    with pytest.raises(DecompressionLimitExceeded, match="member"):
+        opened[0]

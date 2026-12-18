@@ -30,7 +30,12 @@ import io
 import os
 
 
-from ...Exceptions import CannotDetectFileFormat, UnknownFileFormat
+from ...Exceptions import (
+    CannotDetectFileFormat,
+    DecompressionLimitExceeded,
+    UnknownFileFormat,
+)
+from ...IO.limits import LimitSettingError
 from .CE import CEReader, write_containers  # noqa: F401
 from .Reader import ContainerMember  # noqa: F401
 from .Schema import (  # noqa: F401
@@ -72,6 +77,9 @@ def detect_format(fobj):
         try:
             reader(fobj)
             return reader.format()
+        except (DecompressionLimitExceeded, LimitSettingError):
+            # A limit concerns the file whatever its format
+            raise
         except Exception as err:
             msg += "tried {}: \n {}\n\n".format(reader.__name__, err)
         finally:
@@ -111,6 +119,9 @@ def open_container(fobj, format=None, **kwargs):
         for reader in readers:
             try:
                 return reader(fobj, **kwargs)
+            except (DecompressionLimitExceeded, LimitSettingError):
+                # A limit concerns the file whatever its format
+                raise
             except Exception as err:
                 msg += "tried {}: \n {}\n\n".format(reader.__name__, err)
             finally:

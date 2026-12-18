@@ -45,6 +45,7 @@ from NuMPI import MPI
 from ..Exceptions import FileFormatMismatch, UnsupportedFormatFeature
 from ..UniformLineScanAndTopography import Topography, UniformLineScan
 from .common import OpenFromAny
+from .limits import open_zip
 from .Reader import ChannelInfo, MagicMatch, ReaderBase
 
 
@@ -253,7 +254,7 @@ provided by the user.
         self._array_names = []
         with OpenFromAny(fobj, "rb") as f:
             try:
-                archive = zipfile.ZipFile(f)
+                archive = open_zip(f)
             except zipfile.BadZipFile:
                 raise FileFormatMismatch("This is not a ZIP archive.")
             with archive:
@@ -312,7 +313,7 @@ provided by the user.
 
         physical_sizes = self._check_physical_sizes(physical_sizes)
         with OpenFromAny(self._fobj, "rb") as f:
-            with zipfile.ZipFile(f) as archive:
+            with open_zip(f) as archive:
                 with archive.open(member) as npy:
                     heights = np.lib.format.read_array(npy, allow_pickle=False)
 

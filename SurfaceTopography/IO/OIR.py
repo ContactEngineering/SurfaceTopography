@@ -28,7 +28,6 @@
 #
 
 from enum import IntEnum
-from zipfile import ZipFile
 
 import dateutil.parser
 import numpy as np
@@ -44,6 +43,7 @@ from ..Support.UnitConversion import get_unit_conversion_factor, mangle_length_u
 from ..UniformLineScanAndTopography import Topography
 from .binary import BinaryStructure, Convert, RawBuffer, Validate
 from .common import OpenFromAny
+from .limits import open_zip
 from .Reader import (
     ChannelInfo,
     CompoundLayout,
@@ -568,7 +568,7 @@ containers holding a number of OIR files.
         self._fobj = fobj
         self._readers = []
         with OpenFromAny(fobj, "rb") as f:
-            with ZipFile(f, "r") as z:
+            with open_zip(f) as z:
                 # Only the OIR members carry measurement data
                 oir_names = [fn for fn in z.namelist() if fn.lower().endswith(".oir")]
                 if len(oir_names) == 0:
@@ -639,7 +639,7 @@ containers holding a number of OIR files.
             raise MetadataAlreadyFixedByFile("unit")
 
         with OpenFromAny(self._fobj, "rb") as f:
-            with ZipFile(f, "r") as z:
+            with open_zip(f) as z:
                 reader = channel.tags["reader"]
                 fn = channel.tags["fn"]
                 height_data = reader(z.open(fn, "r"))
