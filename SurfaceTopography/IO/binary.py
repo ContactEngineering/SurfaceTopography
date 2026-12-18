@@ -29,7 +29,7 @@ import os
 import struct
 import zlib
 from struct import calcsize, unpack
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile
 
 import defusedxml.ElementTree as ElementTree
 import numpy as np
@@ -37,6 +37,7 @@ import numpy as np
 from ..Exceptions import CorruptFile, FileFormatMismatch
 from .common import check_stream_size
 from .expr import Expr
+from .limits import open_zip
 
 
 class ValidationError(CorruptFile):
@@ -1190,7 +1191,7 @@ class _ZipMemberProxy:
         self._context = context
 
     def __call__(self, stream_obj):
-        with ZipFile(stream_obj, "r") as zip_file:
+        with open_zip(stream_obj) as zip_file:
             member_stream = self._container._open_member(
                 zip_file, self._member_name, self._context
             )
@@ -1321,7 +1322,7 @@ class ZipContainer(LayoutWithNameBase):
             )
 
         try:
-            with ZipFile(stream_obj, "r") as zip_file:
+            with open_zip(stream_obj) as zip_file:
                 member_names = set(zip_file.namelist())
                 for entry in self._members:
                     if isinstance(entry, ZipMemberLoop):

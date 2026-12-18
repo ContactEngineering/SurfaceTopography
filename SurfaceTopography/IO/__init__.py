@@ -39,6 +39,7 @@ from ..Exceptions import UnknownFileFormat  # noqa: F401
 from ..Exceptions import (  # noqa: F401
     CannotDetectFileFormat,
     CorruptFile,
+    DecompressionLimitExceeded,
     MetadataAlreadyFixedByFile,
     ReadFileError,
 )
@@ -55,6 +56,7 @@ from .H5 import H5Reader
 from .IBW import IBWReader
 from .JPK import JPKReader
 from .LEXT import LEXTReader
+from .limits import LimitSettingError
 from .Matlab import MatReader
 from .MDT import MDTReader
 from .MetroPro import MetroProReader
@@ -281,6 +283,9 @@ def _open_by_detection(fobj, communicator=None, parallel=True):
             continue
         try:
             return _instantiate_reader(reader, fobj, communicator)
+        except (DecompressionLimitExceeded, LimitSettingError):
+            # A limit concerns the file whatever its format
+            raise
         except Exception as err:
             msg += "tried {}: \n {}\n\n".format(reader.__name__, err)
         finally:

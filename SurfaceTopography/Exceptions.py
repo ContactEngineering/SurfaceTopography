@@ -106,6 +106,16 @@ class CorruptFile(ReadFileError):
     pass
 
 
+class DecompressionLimitExceeded(CorruptFile):
+    """
+    Raised when a file decompresses, or declares that it decompresses, to
+    more than a limit allows (see `SurfaceTopography.IO.limits`). The limit
+    concerns the file whatever its format, so format detection reports it
+    instead of trying other readers.
+    """
+    pass
+
+
 class UnsupportedSchema(ReadFileError):
     """
     Raised when a format description document cannot be executed: its

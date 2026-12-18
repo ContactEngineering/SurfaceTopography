@@ -1,0 +1,285 @@
+#
+# Copyright 2026 Lars Pastewka
+#
+# ### MIT license
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+"""
+Limits on what a measurement file may decompress to.
+
+A small file can decompress to gigabytes. Archives opened with `open_zip` are
+checked before anything is decompressed, against the uncompressed sizes they
+declare, and every member stream decompresses in bounded pieces and counts
+what it decompresses against a budget per archive. A file over a limit fails
+with `DecompressionLimitExceeded` instead of exhausting memory.
+
+Each setting has a default and can be set with an environment variable, read
+when an archive is opened:
+
+``SURFACETOPOGRAPHY_MAX_MEMBER_SIZE``
+    Largest uncompressed size an archive member may declare, in bytes.
+    (Default: 5 GiB)
+``SURFACETOPOGRAPHY_MAX_ARCHIVE_SIZE``
+    Largest uncompressed size all members of an archive may declare
+    together, in bytes, and the most a reader may decompress from one opened
+    archive, counting members read more than once each time. (Default:
+    5 GiB)
+``SURFACETOPOGRAPHY_ALLOW_ZIP_BZIP2_LZMA``
+    Set to ``1`` to read archive members compressed with bzip2 or LZMA.
+    Some Python versions decompress such members whole, whatever is read
+    from them, which no limit here can bound. (Default: ``0``)
+
+The defaults only stop files that no reader could hold in memory; a server
+should set the sizes to what its workers can hold. A setting that is not a
+non-negative integer (digits only) raises `LimitSettingError`.
+"""
+
+import io
+import os
+import re
+import zipfile
+
+from ..Exceptions import DecompressionLimitExceeded, UnsupportedFormatFeature
+
+_GiB = 1024**3
+
+DEFAULT_MAX_MEMBER_SIZE = 5 * _GiB
+DEFAULT_MAX_ARCHIVE_SIZE = 5 * _GiB
+
+# Most a member stream asks zipfile to decompress at a time
+CHUNK_SIZE = 1024**2
+
+_ALWAYS_ALLOWED_METHODS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+
+
+class LimitSettingError(ValueError):
+    """Raised when an environment variable setting a limit is invalid."""
+    pass
+
+
+def _setting(name, default):
+    """Value of the environment variable `SURFACETOPOGRAPHY_<name>`, a
+    non-negative integer, or `default` if it is not set."""
+    variable = f"SURFACETOPOGRAPHY_{name}"
+    value = os.environ.get(variable)
+    if value is None:
+        return default
+    if re.fullmatch(r"[0-9]+", value.strip(), flags=re.ASCII) is None:
+        raise LimitSettingError(
+            f"The environment variable {variable} must be a non-negative "
+            f"integer, not {value!r}."
+        )
+    return int(value)
+
+
+def max_member_size():
+    """Largest uncompressed size an archive member may declare, in bytes."""
+    return _setting("MAX_MEMBER_SIZE", DEFAULT_MAX_MEMBER_SIZE)
+
+
+def max_archive_size():
+    """Most an archive may decompress to, in bytes."""
+    return _setting("MAX_ARCHIVE_SIZE", DEFAULT_MAX_ARCHIVE_SIZE)
+
+
+def allowed_zip_methods():
+    """Compression methods of archive members that may be read."""
+    if _setting("ALLOW_ZIP_BZIP2_LZMA", 0):
+        return _ALWAYS_ALLOWED_METHODS + (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA)
+    return _ALWAYS_ALLOWED_METHODS
+
+
+class _Budget:
+    """Bytes a reader may still decompress from one opened archive."""
+
+    def __init__(self, limit):
+        self._limit = limit
+        self._used = 0
+
+    def charge(self, nb_bytes):
+        self._used += nb_bytes
+        if self._used > self._limit:
+            raise DecompressionLimitExceeded(
+                f"Reading the archive decompresses more than the limit of "
+                f"{self._limit} bytes."
+            )
+
+
+class _BoundedMember(io.BufferedIOBase):
+    """
+    Stream of an archive member that asks `zipfile` for at most
+    `CHUNK_SIZE` bytes at a time and charges every byte it returns, and
+    every byte a seek decompresses, to the archive's budget.
+
+    Reading a member in one call lets `zipfile` decompress up to 1 GiB
+    before cutting the data to the size the member declares; reading in
+    pieces bounds that by the piece.
+    """
+
+    def __init__(self, member, size, budget):
+        super().__init__()
+        self._member = member
+        self._size = size
+        self._budget = budget
+
+    @property
+    def name(self):
+        return self._member.name
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return self._member.seekable()
+
+    def tell(self):
+        return self._member.tell()
+
+    def _read_piece(self, size):
+        data = self._member.read(min(size, CHUNK_SIZE))
+        self._budget.charge(len(data))
+        return data
+
+    def read(self, size=-1):
+        if size is None or size < 0:
+            size = self._size
+        pieces = []
+        while size > 0:
+            piece = self._read_piece(size)
+            if not piece:
+                break
+            pieces.append(piece)
+            size -= len(piece)
+        return b"".join(pieces)
+
+    def read1(self, size=-1):
+        if size is None or size < 0:
+            size = CHUNK_SIZE
+        return self._read_piece(size)
+
+    def readinto(self, buffer):
+        data = self.read(len(buffer))
+        buffer[:len(data)] = data
+        return len(data)
+
+    def readline(self, size=-1):
+        # zipfile finds the line end in its buffer, which it fills by at
+        # most a few hundred bytes at a time
+        line = self._member.readline(size)
+        self._budget.charge(len(line))
+        return line
+
+    def peek(self, size=0):
+        return self._member.peek(size)
+
+    def seek(self, offset, whence=io.SEEK_SET):
+        # zipfile seeks by decompressing up to the new position: from the
+        # current position forwards, or from the start backwards
+        position = self._member.tell()
+        if whence == io.SEEK_SET:
+            target = offset
+        elif whence == io.SEEK_CUR:
+            target = position + offset
+        elif whence == io.SEEK_END:
+            target = self._size + offset
+        else:
+            raise ValueError(f"Invalid value {whence!r} of whence.")
+        target = max(0, min(target, self._size))
+        self._budget.charge(target - position if target >= position else target)
+        return self._member.seek(offset, whence)
+
+    def close(self):
+        if not self.closed:
+            self._member.close()
+        super().close()
+
+
+class _LimitedZipFile(zipfile.ZipFile):
+    """A `zipfile.ZipFile` whose members are read through `_BoundedMember`
+    and only with the allowed compression methods."""
+
+    def _set_limits(self, budget, methods):
+        self._budget = budget
+        self._allowed_methods = methods
+
+    def open(self, name, mode="r", pwd=None, *, force_zip64=False):
+        if mode != "r":
+            return super().open(name, mode, pwd, force_zip64=force_zip64)
+        info = name if isinstance(name, zipfile.ZipInfo) else self.getinfo(name)
+        if info.compress_type not in self._allowed_methods:
+            raise UnsupportedFormatFeature(
+                f"Archive member `{info.filename}` uses compression method "
+                f"{info.compress_type}; only stored and deflated members are "
+                f"read."
+            )
+        member = super().open(info, mode, pwd)
+        return _BoundedMember(member, info.file_size, self._budget)
+
+
+def check_zip_limits(zip_file, member_limit=None, archive_limit=None):
+    """
+    Raise `DecompressionLimitExceeded` if a member of an open
+    `zipfile.ZipFile` declares an uncompressed size above the member limit,
+    or all members together above the archive limit. Uses the sizes in the
+    archive's directory; reads no member.
+    """
+    if member_limit is None:
+        member_limit = max_member_size()
+    if archive_limit is None:
+        archive_limit = max_archive_size()
+    total = 0
+    for info in zip_file.infolist():
+        size = info.file_size
+        if size > member_limit:
+            raise DecompressionLimitExceeded(
+                f"Archive member `{info.filename}` declares an uncompressed "
+                f"size of {size} bytes, more than the limit of {member_limit} "
+                f"bytes."
+            )
+        total += size
+        if total > archive_limit:
+            raise DecompressionLimitExceeded(
+                f"The members of the archive declare uncompressed sizes of "
+                f"more than the limit of {archive_limit} bytes together."
+            )
+
+
+def open_zip(fobj):
+    """
+    Open a ZIP archive for reading, as `zipfile.ZipFile(fobj, "r")`, within
+    the limits of this module: the sizes the members declare are checked
+    first (`check_zip_limits`), and members are read in bounded pieces,
+    against a budget for the archive, and only if stored or deflated.
+
+    Raises `zipfile.BadZipFile` for a file that is not a ZIP archive,
+    `DecompressionLimitExceeded` for one over the limits and
+    `LimitSettingError` for an invalid setting.
+    """
+    member_limit = max_member_size()
+    archive_limit = max_archive_size()
+    methods = allowed_zip_methods()
+    zip_file = _LimitedZipFile(fobj, "r")
+    try:
+        check_zip_limits(zip_file, member_limit, archive_limit)
+    except Exception:
+        zip_file.close()
+        raise
+    zip_file._set_limits(_Budget(archive_limit), methods)
+    return zip_file
