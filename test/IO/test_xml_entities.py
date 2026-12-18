@@ -22,8 +22,9 @@
 # SOFTWARE.
 #
 """
-XML in measurement files must not declare entities or reference external
-ones: every XML parser of the readers refuses such documents with
+XML in measurement files must not have a document type declaration (DTD),
+whose entity and attribute-list declarations could expand to huge documents
+or read other files: every XML parser of the readers refuses it with
 `ForbiddenXMLFeature`, without expanding or reading anything, and format
 detection reports it instead of trying other readers.
 """
@@ -39,6 +40,7 @@ from SurfaceTopography.Container.IO import ZAGReader, read_container
 from SurfaceTopography.Exceptions import ForbiddenXMLFeature
 from SurfaceTopography.IO import MNTReader, X3PReader, open_topography
 from SurfaceTopography.IO.binary import XMLStructure
+from SurfaceTopography.IO.common import parse_xml_dict, parse_xml_element
 from SurfaceTopography.IO.expr import _FUNCTIONS
 from SurfaceTopography.IO.OIR import XML as OIR_XML
 
@@ -54,9 +56,26 @@ EXTERNAL_ENTITY = (
     '<?xml version="1.0"?>'
     '<!DOCTYPE l [<!ENTITY x SYSTEM "file:///etc/hostname">]><l>&x;</l>'
 )
+# No entity, but every <e/> gets a copy of a 20 kB attribute default:
+# 40 MB from 28 kB
+ATTRIBUTE_DEFAULTS = (
+    '<?xml version="1.0"?>'
+    f'<!DOCTYPE l [<!ATTLIST e a CDATA "{"z" * 20000}">]>'
+    "<l>" + "<e/>" * 2000 + "</l>"
+)
+# An entity defined only in an external DTD (not fetched)
+EXTERNAL_DTD = (
+    '<?xml version="1.0"?>'
+    '<!DOCTYPE l SYSTEM "http://127.0.0.1:9/x.dtd"><l>&y;</l>'
+)
+# A document type declaration without declarations
+BARE_DOCTYPE = '<?xml version="1.0"?><!DOCTYPE l><l>text</l>'
 DOCUMENTS = pytest.mark.parametrize(
-    "document", [ENTITY_EXPANSION, EXTERNAL_ENTITY],
-    ids=["entity expansion", "external entity"])
+    "document",
+    [ENTITY_EXPANSION, EXTERNAL_ENTITY, ATTRIBUTE_DEFAULTS, EXTERNAL_DTD,
+     BARE_DOCTYPE],
+    ids=["entity expansion", "external entity", "attribute defaults",
+         "external DTD", "bare DOCTYPE"])
 
 
 def _refuses(function):
@@ -143,3 +162,12 @@ def test_zag(tmp_path, document):
 def test_container_detection_reports_it(tmp_path, document):
     path = _zag(tmp_path, document)
     _refuses(lambda: read_container(path))
+
+
+def test_escapes_without_a_dtd_still_parse():
+    # Predefined and numeric character references need no DTD
+    document = '<?xml version="1.0"?><l a="&amp;&quot;">&lt;&#65;&#x42;</l>'
+    root = parse_xml_element(document)
+    assert root.get("a") == '&"'
+    assert root.text == "<AB"
+    assert parse_xml_dict(document) == {"l": {"@a": '&"', "#text": "<AB"}}
