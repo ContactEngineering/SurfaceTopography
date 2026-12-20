@@ -35,6 +35,7 @@ from ..NonuniformLineScan import NonuniformLineScan
 from ..Support.UnitConversion import get_unit_conversion_factor
 from ..UniformLineScanAndTopography import UniformLineScan
 from . import processing as P
+from .limits import check_zip_contents
 from .Reader import ChannelInfo, MagicMatch, ReaderBase
 
 R_metric_regex = re.compile(
@@ -93,6 +94,9 @@ latter are reported as metadata.
 
         if callable(fobj):
             fobj = fobj()
+        # openpyxl opens the workbook with its own zipfile.ZipFile and reads
+        # whole members: hold it to the decompression limits first
+        check_zip_contents(fobj)
         try:
             wb = openpyxl.load_workbook(fobj)
             _data = wb["DATA"]

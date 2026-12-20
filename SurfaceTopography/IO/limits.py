@@ -351,6 +351,28 @@ def open_zip(fobj):
     return zip_file
 
 
+def check_zip_contents(fobj):
+    """
+    Read every member of the ZIP archive `fobj` within the limits of
+    `open_zip`, discarding the data. For archives that a third-party library
+    opens with its own `zipfile.ZipFile`: check them with this first. A file
+    object is left at the position it had.
+
+    Raises the errors of `open_zip`, and `zipfile.BadZipFile` for a member
+    that is damaged or holds other data than it declares.
+    """
+    position = fobj.tell() if hasattr(fobj, "read") else None
+    try:
+        with open_zip(fobj) as zip_file:
+            for info in zip_file.infolist():
+                with zip_file.open(info) as member:
+                    while member.read(CHUNK_SIZE):
+                        pass
+    finally:
+        if position is not None:
+            fobj.seek(position)
+
+
 class _Copy:
     """Decompressed copy of an archive member, held in memory or in a
     temporary file. The file is removed once the copy and every handle on it
