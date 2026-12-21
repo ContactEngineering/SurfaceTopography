@@ -26,6 +26,13 @@ import gzip
 import io
 import zipfile
 
+from .limits import (
+    DEFAULT_HDF5_MAX_DEPTH,
+    DEFAULT_HDF5_MAX_OBJECTS,
+    hdf5_max_depth,
+    hdf5_max_objects,
+)
+
 ###
 
 CHANNEL_NAME_INFO_KEY = 'channel_name'
@@ -42,10 +49,11 @@ def stream_size(fobj):
     return size
 
 
-# Limits on the structure of an HDF5 file the readers accept. Instrument
+# Default limits on the structure of an HDF5 file the readers accept, set
+# with environment variables (see `SurfaceTopography.IO.limits`). Instrument
 # files nest a few levels deep and hold at most thousands of objects.
-HDF5_MAX_DEPTH = 64
-HDF5_MAX_OBJECTS = 100_000
+HDF5_MAX_DEPTH = DEFAULT_HDF5_MAX_DEPTH
+HDF5_MAX_OBJECTS = DEFAULT_HDF5_MAX_OBJECTS
 
 
 def _hdf5_link_names(group_id, nb_counted, max_objects):
@@ -91,7 +99,9 @@ def _walk_hdf5(group, max_depth, max_objects):
     `group` as bytes. Soft, external and user-defined links are yielded
     with `object_id` and `object_type` None and not followed.
 
-    Raises `UnsupportedFormatFeature` when a group lies deeper than
+    A limit that is None is the one set by its environment variable (see
+    `SurfaceTopography.IO.limits`). Raises `UnsupportedFormatFeature` when
+    a group lies deeper than
     `max_depth` below `group`, or when the groups it enters hold more than
     `max_objects` links. Links count as their group's names are read,
     before any of them is visited, so that the names waiting in the groups
@@ -103,6 +113,10 @@ def _walk_hdf5(group, max_depth, max_objects):
 
     from ..Exceptions import UnsupportedFormatFeature
 
+    if max_depth is None:
+        max_depth = hdf5_max_depth()
+    if max_objects is None:
+        max_objects = hdf5_max_objects()
     nb_links = 0
 
     # Objects with more than one hard link that were yielded, and groups
@@ -156,8 +170,7 @@ def _decode_hdf5_name(name):
         return name
 
 
-def visit_hdf5(group, func, max_depth=HDF5_MAX_DEPTH,
-               max_objects=HDF5_MAX_OBJECTS):
+def visit_hdf5(group, func, max_depth=None, max_objects=None):
     """
     Call `func(name, object)` for every object below the h5py group
     `group`, like `group.visititems(func)`: in the same order, with the
@@ -165,7 +178,9 @@ def visit_hdf5(group, func, max_depth=HDF5_MAX_DEPTH,
 
     Unlike `visititems`, this does not recurse, and raises
     `UnsupportedFormatFeature` for groups nested deeper than `max_depth` or
-    more than `max_objects` links (see `check_hdf5_self_contained`).
+    more than `max_objects` links (see `check_hdf5_self_contained`); a
+    limit that is None is the one set by its environment variable (see
+    `SurfaceTopography.IO.limits`).
     HDF5's own traversal recurses once per level of nesting, and runs out
     of stack on deeply nested files.
     """
@@ -184,8 +199,7 @@ def visit_hdf5(group, func, max_depth=HDF5_MAX_DEPTH,
     return None
 
 
-def check_hdf5_self_contained(h5, max_depth=HDF5_MAX_DEPTH,
-                              max_objects=HDF5_MAX_OBJECTS):
+def check_hdf5_self_contained(h5, max_depth=None, max_objects=None):
     """
     Raise `UnsupportedFormatFeature` if an open HDF5 file takes data from
     another file: through an external link (or any link other than a hard
@@ -195,8 +209,9 @@ def check_hdf5_self_contained(h5, max_depth=HDF5_MAX_DEPTH,
 
     Files with groups nested deeper than `max_depth` or with more than
     `max_objects` links are refused as well: HDF5's own traversals recurse
-    and would exhaust the stack or take quadratic time on them. The walk
-    here visits objects in the same order as `visit_hdf5`, which readers
+    and would exhaust the stack or take quadratic time on them. A limit
+    that is None is the one set by its environment variable (see
+    `SurfaceTopography.IO.limits`). The walk here visits objects in the same order as `visit_hdf5`, which readers
     use instead of `visititems`, so that the depth checked here is the
     depth they reach. It does not recurse, visits every object once and
     builds no high-level objects. Call this right after opening the file,
