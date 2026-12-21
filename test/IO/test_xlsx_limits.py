@@ -34,6 +34,7 @@ import os
 import struct
 import tracemalloc
 import zipfile
+import zlib
 
 import pytest
 from NuMPI.Testing.Fixtures import serial_only
@@ -71,13 +72,15 @@ def _workbook(replace=None, compression=zipfile.ZIP_DEFLATED):
     return buffer
 
 
-def _declare_size(buffer, name, declared):
+def _declare_size(buffer, name, declared, crc=None):
     """Overwrite the uncompressed size the archive declares for member `name`,
-    in its local header and in the central directory."""
+    and its CRC if given, in its local header and in the central directory."""
     data = bytearray(buffer.getvalue())
     with zipfile.ZipFile(io.BytesIO(bytes(data))) as z:
         local = z.getinfo(name).header_offset
     struct.pack_into("<I", data, local + 22, declared)
+    if crc is not None:
+        struct.pack_into("<I", data, local + 14, crc)
     encoded = name.encode()
     central = data.index(b"PK\x01\x02")
     while True:
@@ -86,6 +89,8 @@ def _declare_size(buffer, name, declared):
             break
         central = data.index(b"PK\x01\x02", central + 4)
     struct.pack_into("<I", data, central + 24, declared)
+    if crc is not None:
+        struct.pack_into("<I", data, central + 16, crc)
     return io.BytesIO(bytes(data))
 
 
@@ -152,6 +157,27 @@ def test_member_decompressing_beyond_its_declared_size():
 
     def attempt():
         with pytest.raises((zipfile.BadZipFile, DecompressionLimitExceeded)):
+            MitutoyoReader(workbook)
+
+    assert _peak_allocation(attempt) < 8 * MiB
+
+
+def test_member_holding_more_than_it_declares_with_a_matching_crc():
+    # The styles declare their real size and CRC, but their data decompresses
+    # to 16 MiB more. Read to the declared size, the member looks intact;
+    # openpyxl reads the styles whole with zipfile's read(), which
+    # decompresses all of the data before cutting it to the declared size
+    with zipfile.ZipFile(EXAMPLE) as z:
+        styles = z.read("xl/styles.xml")
+    workbook = _declare_size(
+        _workbook({"xl/styles.xml": styles + b" " * (16 * MiB)}),
+        "xl/styles.xml",
+        len(styles),
+        crc=zlib.crc32(styles),
+    )
+
+    def attempt():
+        with pytest.raises(zipfile.BadZipFile):
             MitutoyoReader(workbook)
 
     assert _peak_allocation(attempt) < 8 * MiB

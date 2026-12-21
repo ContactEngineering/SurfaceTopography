@@ -56,6 +56,7 @@ should set the sizes to what its workers can hold. A setting that is not a
 non-negative integer (digits only) raises `LimitSettingError`.
 """
 
+import copy
 import io
 import os
 import re
@@ -358,6 +359,10 @@ def check_zip_contents(fobj):
     opens with its own `zipfile.ZipFile`: check them with this first. A file
     object is left at the position it had.
 
+    A deflated member is also decompressed in full, in bounded pieces: read
+    to its declared size, a member holding more data can look intact, while
+    `zipfile.ZipFile.read` decompresses all of its data at once.
+
     Raises the errors of `open_zip`, and `zipfile.BadZipFile` for a member
     that is damaged or holds other data than it declares.
     """
@@ -368,9 +373,34 @@ def check_zip_contents(fobj):
                 with zip_file.open(info) as member:
                     while member.read(CHUNK_SIZE):
                         pass
+                if info.compress_type == zipfile.ZIP_DEFLATED:
+                    _check_deflated_size(zip_file, info)
     finally:
         if position is not None:
             fobj.seek(position)
+
+
+def _check_deflated_size(zip_file, info):
+    """Raise `zipfile.BadZipFile` if the deflated data of member `info`
+    decompresses to more than its declared size. Decompresses the member's
+    raw data, read as if stored, in pieces of at most `CHUNK_SIZE`."""
+    raw_info = copy.copy(info)
+    raw_info.compress_type = zipfile.ZIP_STORED
+    raw_info.file_size = info.compress_size
+    del raw_info.CRC  # the CRC is of the decompressed data
+    decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
+    nb_decompressed = 0
+    with zipfile.ZipFile.open(zip_file, raw_info) as raw:
+        while not decompressor.eof:
+            data = decompressor.unconsumed_tail or raw.read(CHUNK_SIZE)
+            if not data:
+                break
+            nb_decompressed += len(decompressor.decompress(data, CHUNK_SIZE))
+            if nb_decompressed > info.file_size:
+                raise zipfile.BadZipFile(
+                    f"Archive member `{info.filename}` holds more data than "
+                    f"the {info.file_size} bytes it declares."
+                )
 
 
 class _Copy:
