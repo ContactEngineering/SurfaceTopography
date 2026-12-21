@@ -30,15 +30,16 @@ detection reports it instead of trying other readers.
 
 There are two kinds of tests:
 
-- Parser tests call the two XML helpers, or the part of a reader that
+- Parser tests call the three XML helpers, or the part of a reader that
   parses XML, directly, with every document below.
 - Whole-file tests open an example file whose XML is replaced, with the
   reader and through format detection, to show that the refusal reaches
   the caller. There is one for each route by which readers reach a parser:
   X3P (`XMLStructure` in declarative descriptions), ZAG (a container
-  reader), Mitutoyo (openpyxl, with its own defusedxml), OIR (xmltodict in
-  a hand-written reader) and LEXT (`parse_xml` in declarative
-  descriptions). MNT is tested at the parser level only.
+  reader), Mitutoyo (openpyxl, after `refuse_dtd` checks every part of the
+  workbook), OIR (xmltodict in a hand-written reader) and LEXT
+  (`parse_xml` in declarative descriptions). MNT is tested at the parser
+  level only.
 """
 
 import io
@@ -54,7 +55,7 @@ from SurfaceTopography.Exceptions import ForbiddenXMLFeature
 from SurfaceTopography.IO import (LEXTReader, MitutoyoReader, MNTReader, OIRReader,
                                   X3PReader, open_topography)
 from SurfaceTopography.IO.binary import XMLStructure
-from SurfaceTopography.IO.common import parse_xml_dict, parse_xml_element
+from SurfaceTopography.IO.common import parse_xml_dict, parse_xml_element, refuse_dtd
 from SurfaceTopography.IO.expr import _FUNCTIONS
 from SurfaceTopography.IO.OIR import XML as OIR_XML
 
@@ -132,6 +133,26 @@ def test_mnt_software_metadata(document):
     _refuses(lambda: MNTReader._software_metadata({}, header))
 
 
+@DOCUMENTS
+def test_refuse_dtd(document):
+    _refuses(lambda: refuse_dtd(io.BytesIO(document.encode())))
+
+
+def test_refuse_dtd_accepts_xml_without_one():
+    # A valid document without a DTD: a root element holding 1 MB of text.
+    # It is accepted after reading, in 64-byte pieces, only up to the root
+    # element's start tag, since a DTD can only come before it
+    document = io.BytesIO(b'<?xml version="1.0"?><l>' + b"x" * 10**6 + b"</l>")
+    refuse_dtd(document, chunk_size=64)
+    assert document.tell() < 1000
+
+
+def test_refuse_dtd_ignores_data_that_is_not_xml():
+    # The first bytes of a PNG image, like a picture inside a workbook: not
+    # XML, so left to whatever reads it
+    refuse_dtd(io.BytesIO(b"\x89PNG\r\n\x1a\n"))
+
+
 def test_escapes_without_a_dtd_still_parse():
     # Predefined and numeric character references need no DTD
     document = '<?xml version="1.0"?><l a="&amp;&quot;">&lt;&#65;&#x42;</l>'
@@ -203,32 +224,37 @@ def test_container_detection_reports_it(tmp_path, document):
     _refuses(lambda: read_container(path))
 
 
-def _xlsx(file_format_examples, tmp_path, document):
-    """The Mitutoyo example with `workbook.xml` replaced by `document`."""
+def _xlsx(file_format_examples, tmp_path, document,
+          part="xl/workbook.xml"):
+    """The Mitutoyo example with `part` replaced by `document`."""
     path = tmp_path / "mitutoyo.xlsx"
     with zipfile.ZipFile(f"{file_format_examples}/mitutoyo_mock.xlsx") as source, \
             zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as target:
         for info in source.infolist():
             data = source.read(info.filename)
-            if info.filename == "xl/workbook.xml":
+            if info.filename == part:
                 data = document.encode()
             target.writestr(info.filename, data)
     return str(path)
 
 
-# openpyxl parses xlsx files itself, with defusedxml, which refuses entities
-ENTITIES = pytest.mark.parametrize(
-    "document", [ENTITY_EXPANSION, EXTERNAL_ENTITY],
-    ids=["entity expansion", "external entity"])
+# openpyxl parses xlsx files itself. With defusedxml it refuses entities, but
+# not a DTD without them, such as attribute defaults; the reader refuses DTDs
+# in every part before openpyxl parses it. The workbook and the styles are
+# read whole, the worksheets streamed
+PARTS = pytest.mark.parametrize(
+    "part", ["xl/workbook.xml", "xl/styles.xml", "xl/worksheets/sheet2.xml"],
+    ids=["workbook", "styles", "worksheet"])
 
 
-@ENTITIES
-def test_mitutoyo(file_format_examples, tmp_path, document):
-    path = _xlsx(file_format_examples, tmp_path, document)
+@DOCUMENTS
+@PARTS
+def test_mitutoyo(file_format_examples, tmp_path, document, part):
+    path = _xlsx(file_format_examples, tmp_path, document, part)
     _refuses(lambda: MitutoyoReader(path))
 
 
-@ENTITIES
+@DOCUMENTS
 def test_mitutoyo_format_detection_reports_it(file_format_examples, tmp_path,
                                               document):
     path = _xlsx(file_format_examples, tmp_path, document)
@@ -260,6 +286,11 @@ def _replace_xml(file_format_examples, tmp_path, name, pattern, document):
     path.write_bytes(bytes(data))
     return str(path)
 
+
+# The two documents with entities, for the OIR and LEXT tests below
+ENTITIES = pytest.mark.parametrize(
+    "document", [ENTITY_EXPANSION, EXTERNAL_ENTITY],
+    ids=["entity expansion", "external entity"])
 
 # XML parsed with xmltodict, inside binary files
 OIR_PROPERTIES = (rb'<\?xml version="1.0" encoding="ASCII"\?>\r\n'

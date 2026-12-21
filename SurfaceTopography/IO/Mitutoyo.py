@@ -26,6 +26,7 @@
 
 import logging
 import re
+import zipfile
 
 import dateutil.parser
 import numpy as np
@@ -35,6 +36,7 @@ from ..NonuniformLineScan import NonuniformLineScan
 from ..Support.UnitConversion import get_unit_conversion_factor
 from ..UniformLineScanAndTopography import UniformLineScan
 from . import processing as P
+from .common import refuse_dtd
 from .Reader import ChannelInfo, MagicMatch, ReaderBase
 
 R_metric_regex = re.compile(
@@ -43,6 +45,21 @@ R_metric_regex = re.compile(
 cut_off_regex = re.compile(r"(?P<value>[+-]?(?:[0-9]*[.])?[0-9]+)\s*(?P<unit>[^\s]+)")
 
 _log = logging.getLogger(__file__)
+
+
+def _refuse_dtds(fobj):
+    """Raise `ForbiddenXMLFeature` if a part of the xlsx workbook `fobj` has
+    a document type declaration. Reads each part only up to its root
+    element; a file object is left at the position it had."""
+    position = fobj.tell() if hasattr(fobj, "read") else None
+    try:
+        with zipfile.ZipFile(fobj) as archive:
+            for info in archive.infolist():
+                with archive.open(info) as part:
+                    refuse_dtd(part)
+    finally:
+        if position is not None:
+            fobj.seek(position)
 
 
 class MitutoyoReader(ReaderBase):
@@ -102,6 +119,9 @@ latter are reported as metadata.
 
         if callable(fobj):
             fobj = fobj()
+        # defusedxml refuses entities, but not other DTDs (attribute defaults
+        # can still multiply a document): refuse them in every part first
+        _refuse_dtds(fobj)
         try:
             wb = openpyxl.load_workbook(fobj)
             _data = wb["DATA"]

@@ -79,6 +79,36 @@ def parse_xml_element(source):
         ) from exception
 
 
+class _RootElementReached(Exception):
+    pass
+
+
+def _stop_at_root_element(*args):
+    raise _RootElementReached
+
+
+def refuse_dtd(stream, chunk_size=64 * 1024):
+    """
+    Raise `ForbiddenXMLFeature` if the XML in the binary `stream` has a
+    document type declaration (DTD), as `parse_xml_element` does. For XML
+    that a third-party library parses: check it with this first. A DTD comes
+    before the root element, so the stream is read only up to the root
+    element, in pieces of `chunk_size` bytes. A stream that is not XML is
+    left to the parser that reads it.
+    """
+    parser = pyexpat.ParserCreate()
+    parser.StartDoctypeDeclHandler = _forbid_document_type
+    parser.StartElementHandler = _stop_at_root_element
+    try:
+        while True:
+            data = stream.read(chunk_size)
+            parser.Parse(data, not data)
+            if not data:
+                return
+    except (_RootElementReached, pyexpat.ExpatError):
+        return
+
+
 def parse_xml_dict(text):
     """
     The XML document `text` as a dictionary (`xmltodict`). A document type
