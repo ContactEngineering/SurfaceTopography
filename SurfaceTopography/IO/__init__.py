@@ -40,6 +40,7 @@ from ..Exceptions import (  # noqa: F401
     CannotDetectFileFormat,
     CorruptFile,
     DecompressionLimitExceeded,
+    ForbiddenXMLFeature,
     MetadataAlreadyFixedByFile,
     ReadFileError,
     UnsupportedCompressionMethod,
@@ -284,6 +285,9 @@ def _open_by_detection(fobj, communicator=None, parallel=True):
             continue
         try:
             return _instantiate_reader(reader, fobj, communicator)
+        except ForbiddenXMLFeature:
+            # The format matched, and the file is refused
+            raise
         except (DecompressionLimitExceeded, UnsupportedCompressionMethod,
                 LimitSettingError):
             # A limit concerns the file whatever its format
@@ -299,6 +303,9 @@ def _open_by_detection(fobj, communicator=None, parallel=True):
     for reader in skipped:
         try:
             reader(fobj)
+        except ForbiddenXMLFeature:
+            # The format matched, and the file is refused
+            raise
         except Exception:
             continue
         finally:

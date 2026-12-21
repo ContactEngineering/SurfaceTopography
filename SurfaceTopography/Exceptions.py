@@ -106,6 +106,16 @@ class CorruptFile(ReadFileError):
     pass
 
 
+class ForbiddenXMLFeature(CorruptFile):
+    """
+    Raised when XML in a file has a document type declaration (DTD), which
+    the readers refuse: its entity and attribute-list declarations could
+    expand to huge documents or read other files. A file refused this way
+    is not tried with other readers; format detection reports the error.
+    """
+    pass
+
+
 class DecompressionLimitExceeded(CorruptFile):
     """
     Raised when a file decompresses, or declares that it decompresses, to

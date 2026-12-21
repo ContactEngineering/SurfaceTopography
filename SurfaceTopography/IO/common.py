@@ -24,6 +24,7 @@
 
 import gzip
 import io
+import pyexpat
 import zipfile
 
 from .limits import (
@@ -39,6 +40,93 @@ CHANNEL_NAME_INFO_KEY = 'channel_name'
 
 
 ###
+
+def _forbid_document_type(*args):
+    from ..Exceptions import ForbiddenXMLFeature
+
+    raise ForbiddenXMLFeature(
+        "XML in the file has a document type declaration (DTD), which the "
+        "readers refuse."
+    )
+
+
+class _ExpatRefusingDTDs:
+    """`pyexpat` for `xmltodict`, whose parsers refuse document type
+    declarations, and with them entity and attribute-list declarations."""
+
+    @staticmethod
+    def ParserCreate(*args, **kwargs):
+        parser = pyexpat.ParserCreate(*args, **kwargs)
+        parser.StartDoctypeDeclHandler = _forbid_document_type
+        parser.EntityDeclHandler = _forbid_document_type
+        return parser
+
+
+def parse_xml_element(source):
+    """
+    Root element of the XML in `source` (a stream, or the document as
+    `str` or `bytes`). A document type declaration (DTD) raises
+    `ForbiddenXMLFeature`: its entity and attribute-list declarations could
+    expand to huge documents or read other files, and measurement files
+    have no use for them.
+    """
+    import defusedxml.ElementTree as ElementTree
+    from defusedxml import DefusedXmlException
+
+    from ..Exceptions import ForbiddenXMLFeature
+
+    try:
+        if isinstance(source, (str, bytes, bytearray)):
+            return ElementTree.fromstring(source, forbid_dtd=True)
+        return ElementTree.parse(source, forbid_dtd=True).getroot()
+    except DefusedXmlException as exception:
+        raise ForbiddenXMLFeature(
+            f"XML in the file has a document type declaration (DTD) or "
+            f"entities, which the readers refuse ({exception})."
+        ) from exception
+
+
+class _RootElementReached(Exception):
+    pass
+
+
+def _stop_at_root_element(*args):
+    raise _RootElementReached
+
+
+def refuse_dtd(stream, chunk_size=64 * 1024):
+    """
+    Raise `ForbiddenXMLFeature` if the XML in the binary `stream` has a
+    document type declaration (DTD), as `parse_xml_element` does. For XML
+    that a third-party library parses: check it with this first. A DTD comes
+    before the root element, so the stream is read only up to the root
+    element, in pieces of `chunk_size` bytes. A stream that is not XML is
+    left to the parser that reads it.
+    """
+    parser = pyexpat.ParserCreate()
+    parser.StartDoctypeDeclHandler = _forbid_document_type
+    parser.StartElementHandler = _stop_at_root_element
+    try:
+        while True:
+            data = stream.read(chunk_size)
+            parser.Parse(data, not data)
+            if not data:
+                return
+    except (_RootElementReached, pyexpat.ExpatError):
+        return
+
+
+def parse_xml_dict(text):
+    """
+    The XML document `text` as a dictionary (`xmltodict`). A document type
+    declaration raises `ForbiddenXMLFeature`, as in `parse_xml_element`.
+    """
+    import xmltodict
+
+    return xmltodict.parse(
+        text, expat=_ExpatRefusingDTDs, disable_entities=False
+    )
+
 
 def stream_size(fobj):
     """Total size of a seekable stream in bytes; the position is kept."""

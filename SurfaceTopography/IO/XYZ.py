@@ -373,6 +373,24 @@ _text_header_parsers = {
 }
 
 
+def _grid_bins(coordinates, origin, spacing, axis):
+    """
+    Index of the grid column (or row) of each point, for points on a regular
+    grid with the given origin and spacing. A grid of N points has at most N
+    columns; spacings that would need more (or that are zero or not finite)
+    mean the points are not on a regular grid.
+    """
+    with np.errstate(divide="ignore", invalid="ignore"):
+        bins = (coordinates - origin) / spacing + 0.5
+    if not np.all(np.isfinite(bins)) or bins.min() < 0 or \
+            bins.max() >= len(coordinates):
+        raise CorruptFile(
+            f"XYZ file does not contain a regular grid: the spacing of the "
+            f"{axis}-values does not fit their range."
+        )
+    return bins.astype(int)
+
+
 class XYZReader(ReaderBase):
     _format = "xyz"
     _mime_types = ["text/plain"]
@@ -615,18 +633,26 @@ The reader supports parsing HFM and Dektak header information.
             dx = x[1] - x0
 
             # Sort x-values into bins. Assume points on surface are equally spaced.
-            binx = np.array((x - x0) / dx + 0.5, dtype=int)
+            binx = _grid_bins(x, x0, dx, "x")
             n = np.bincount(binx)
             ny = n[0]
             if not np.all(n == ny):
                 raise CorruptFile("XYZ file does not contain a regular grid: unequal number of x-values per row.")
 
             # Sort y-values into bins.
-            biny = np.array((y - y0) / dy + 0.5, dtype=int)
+            biny = _grid_bins(y, y0, dy, "y")
             n = np.bincount(biny)
             nx = n[0]
             if not np.all(n == nx):
                 raise CorruptFile("XYZ file does not contain a regular grid: unequal number of y-values per column.")
+
+            # A regular grid has one point per cell; equal numbers of points
+            # per column and row alone allow far more cells than points
+            if nx * ny != len(z):
+                raise CorruptFile(
+                    f"XYZ file does not contain a regular grid: {len(z)} points "
+                    f"do not fill a grid of {nx} x {ny} cells."
+                )
 
             # Sort data into bins.
             data = np.zeros((nx, ny))
