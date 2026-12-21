@@ -33,6 +33,7 @@ from ..Exceptions import CorruptFile, FileFormatMismatch, MetadataAlreadyFixedBy
 from ..NonuniformLineScan import NonuniformLineScan
 from ..UniformLineScanAndTopography import UniformLineScan
 from .common import OpenFromAny
+from .limits import open_zip
 from .Reader import ChannelInfo, MagicMatch, ReaderBase
 
 # Each MarWin '[p3dlin]' profile blob consists of a fixed-size header, a
@@ -223,7 +224,7 @@ in mm. Points flagged invalid by the instrument are reported as undefined
         profiles = []
         with OpenFromAny(fobj, "rb") as f:
             try:
-                with zipfile.ZipFile(f) as zip_file:
+                with open_zip(f) as zip_file:
                     member_names = set(zip_file.namelist())
                     for member_name, channel_name in _PROFILE_MEMBERS:
                         if member_name not in member_names:

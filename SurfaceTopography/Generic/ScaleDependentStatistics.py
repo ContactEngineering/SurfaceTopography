@@ -32,6 +32,18 @@ from ..Support import doi
 from ..Support.Regression import make_grid
 
 
+def _distance_from_scale_factor(self, scale_factor, n):
+    """Physical distance of a derivative's stencil scaled by `scale_factor`.
+
+    The scale factor scales the stencil of the derivative, i.e. the physical
+    distance is scale_factor * n * pixel_size (see
+    `Uniform.Derivative.derivative`, which converts distances to scale factors
+    via scale_factor = distance / (n * px)). Scale factors are only supported
+    for uniform topographies, so `pixel_size` is guaranteed to exist here.
+    """
+    return np.asarray(scale_factor) * n * np.mean(self.pixel_size)
+
+
 @doi('10.1016/j.apsadv.2021.100190')
 def scale_dependent_statistical_property(self, func, n=1, scale_factor=None, distance=None, reliable=True,
                                          interpolation='linear', progress_callback=None,
@@ -144,51 +156,63 @@ def scale_dependent_statistical_property(self, func, n=1, scale_factor=None, dis
         lower, upper = self.bandwidth()
         distance, _ = make_grid(collocation, n * lower, upper, nb_points=nb_points,
                                 nb_points_per_decade=nb_points_per_decade)
-    d = self.derivative(n=n, scale_factor=scale_factor, distance=distance, interpolation=interpolation,
-                        progress_callback=progress_callback)
-    if distance is None:
-        # The scale factor scales the stencil of the derivative, i.e. the
-        # physical distance is scale_factor * n * pixel_size (see
-        # `Uniform.Derivative.derivative`, which converts distances to scale
-        # factors via scale_factor = distance / (n * px)). Note that scale
-        # factors are only supported for uniform topographies, so
-        # `pixel_size` is guaranteed to exist here.
-        distance = np.asarray(scale_factor) * n * np.mean(self.pixel_size)
-    if self.dim == 1:
-        try:
-            if scale_factor is not None:
-                iter(scale_factor)
-            if distance is not None:
-                iter(distance)
-            # check if the amount of data points fulfill threshold, otherwise set to nan
-            for i in range(0, len(d)):
-                if len(d[i]) < threshold:
-                    d[i] = np.nan
-            retvals = np.array([func(_d) for _d in d])
-        except TypeError:
-            # If there is a single distance, the reliability analysis is skipped
+    if scale_factor is not None and distance is not None:
+        raise ValueError("Please specify either `scale_factor` or `distance`")
+    try:
+        scales = list(scale_factor if scale_factor is not None else distance)
+        nb_scales = len(scales)
+    except TypeError:
+        nb_scales = None
+
+    if nb_scales is None:
+        # A single scale: the reliability analysis is skipped
+        d = self.derivative(n=n, scale_factor=scale_factor, distance=distance, interpolation=interpolation,
+                            progress_callback=progress_callback)
+        if distance is None:
+            distance = _distance_from_scale_factor(self, scale_factor, n)
+        if self.dim == 1:
             if len(d) < threshold:
                 d = np.nan
             return distance, func(d)
-    else:
-        try:
-            if scale_factor is not None:
-                iter(scale_factor)
-            if distance is not None:
-                iter(distance)
+        d = list(d)  # may be a tuple, which does not support item assignment
+        for i in range(0, len(d)):
+            if len(d[i]) < threshold:
+                d[i] = np.nan
+        return distance, func(*d)
+
+    # One scale at a time: the derivatives at all scales at once (one array
+    # the size of the topography per scale and direction) would need memory
+    # proportional to the number of scales, while `func` reduces each to a
+    # value right away.
+    retvals = []
+    for i in range(nb_scales):
+        if scale_factor is not None:
+            scale_kwargs = dict(scale_factor=[scales[i]])
+        else:
+            scale_kwargs = dict(distance=[scales[i]])
+        if progress_callback is None:
+            callback = None
+        else:
+            def callback(j, nb_steps, i=i):
+                progress_callback(i * nb_steps + j, nb_scales * nb_steps)
+        d = self.derivative(n=n, interpolation=interpolation, progress_callback=callback, **scale_kwargs)
+        if self.dim == 1:
+            (d,) = d
             # check if the amount of data points fulfill threshold, otherwise set to nan
-            for i in range(0, len(d)):
-                for j in range(0, len(d[i])):
-                    if len(d[i][j].flatten()) < threshold:
-                        d[i][j] = np.nan
-            retvals = np.array([func(dx, dy) for dx, dy in zip(*d)])
-        except TypeError:
-            # If there is a single distance, the reliability analysis is skipped
-            d = list(d)  # may be a tuple, which does not support item assignment
-            for i in range(0, len(d)):
-                if len(d[i]) < threshold:
-                    d[i] = np.nan
-            return distance, func(*d)
+            if len(d) < threshold:
+                d = np.nan
+            retvals += [func(d)]
+        else:
+            d = [_d for (_d,) in d]
+            # check if the amount of data points fulfill threshold, otherwise set to nan
+            for j in range(0, len(d)):
+                if len(d[j].flatten()) < threshold:
+                    d[j] = np.nan
+            retvals += [func(*d)]
+        del d
+    retvals = np.array(retvals)
+    if distance is None:
+        distance = _distance_from_scale_factor(self, scale_factor, n)
 
     short_cutoff = self.short_reliability_cutoff() if reliable else None
     if short_cutoff is not None:

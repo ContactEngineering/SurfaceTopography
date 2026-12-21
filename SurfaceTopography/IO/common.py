@@ -42,6 +42,185 @@ def stream_size(fobj):
     return size
 
 
+# Limits on the structure of an HDF5 file the readers accept. Instrument
+# files nest a few levels deep and hold at most thousands of objects.
+HDF5_MAX_DEPTH = 64
+HDF5_MAX_OBJECTS = 100_000
+
+
+def _walk_hdf5(group, max_depth, max_objects):
+    """
+    Walk the HDF5 group `group` (a low-level `GroupID`) the way HDF5's own
+    traversal (`H5Ovisit`, behind h5py's `visititems`) does, but without
+    recursing: depth first, links in increasing order of their names, and
+    an object with more than one hard link once, under the first name it is
+    reached by. Like HDF5, the walk remembers only those objects, and
+    `group` itself: through a cycle that leads back above `group`, an
+    object with one hard link is reached again, and `group` is yielded
+    again but not entered again.
+
+    Yields `(name, link_type, object_id, object_type)` for every link that
+    does not lead to an object visited before; `name` is the path from
+    `group` as bytes. Soft, external and user-defined links are yielded
+    with `object_id` and `object_type` None and not followed.
+
+    Raises `UnsupportedFormatFeature` when a group lies deeper than
+    `max_depth` below `group`, or when the walk meets more than
+    `max_objects` links. The depth limit applies to the path the walk
+    takes, which is the path HDF5's traversal takes.
+    """
+    import h5py
+
+    from ..Exceptions import UnsupportedFormatFeature
+
+    nb_links = 0
+
+    def link_names(group_id):
+        # The names of the links of a group, in increasing order; no more
+        # than are left before the limit on the number of links is exceeded
+        names = []
+        nb_left = max_objects - nb_links
+
+        def collect(name):
+            names.append(name)
+            return True if len(names) > nb_left else None
+
+        group_id.links.iterate(collect, idx_type=h5py.h5.INDEX_NAME,
+                               order=h5py.h5.ITER_INC)
+        return names
+
+    # Objects with more than one hard link that were yielded, and groups
+    # that were entered
+    yielded = set()
+    entered = set()
+    info = h5py.h5o.get_info(group)
+    entered.add(info.addr)
+    if info.rc > 1:
+        yielded.add(info.addr)
+    stack = [(group, b"", 0, iter(link_names(group)))]
+    while stack:
+        parent, prefix, depth, names = stack[-1]
+        link_name = next(names, None)
+        if link_name is None:
+            stack.pop()
+            continue
+        nb_links += 1
+        if nb_links > max_objects:
+            raise UnsupportedFormatFeature(
+                f"The HDF5 file holds more than {max_objects} objects; "
+                f"this is not supported."
+            )
+        name = prefix + link_name
+        link_type = parent.links.get_info(link_name).type
+        if link_type != h5py.h5l.TYPE_HARD:
+            yield name, link_type, None, None
+            continue
+        child = h5py.h5o.open(parent, link_name)
+        info = h5py.h5o.get_info(child)
+        if info.rc > 1:
+            if info.addr in yielded:
+                continue
+            yielded.add(info.addr)
+        object_type = h5py.h5i.get_type(child)
+        if object_type == h5py.h5i.GROUP and depth + 1 > max_depth:
+            raise UnsupportedFormatFeature(
+                f"The HDF5 file nests groups more than {max_depth} "
+                f"levels deep; this is not supported."
+            )
+        yield name, link_type, child, object_type
+        if object_type == h5py.h5i.GROUP and info.addr not in entered:
+            if info.rc > 1:
+                entered.add(info.addr)
+            stack.append((child, name + b"/", depth + 1,
+                          iter(link_names(child))))
+
+
+def _decode_hdf5_name(name):
+    # As h5py does: UTF-8 if possible, the bytes otherwise
+    try:
+        return name.decode("utf8")
+    except UnicodeDecodeError:
+        return name
+
+
+def visit_hdf5(group, func, max_depth=HDF5_MAX_DEPTH,
+               max_objects=HDF5_MAX_OBJECTS):
+    """
+    Call `func(name, object)` for every object below the h5py group
+    `group`, like `group.visititems(func)`: in the same order, with the
+    same names, and stopping to return the first value other than None.
+
+    Unlike `visititems`, this does not recurse, and raises
+    `UnsupportedFormatFeature` for groups nested deeper than `max_depth` or
+    more than `max_objects` links (see `check_hdf5_self_contained`).
+    HDF5's own traversal recurses once per level of nesting, and runs out
+    of stack on deeply nested files.
+    """
+    import h5py
+
+    for name, _, object_id, _ in _walk_hdf5(group.id, max_depth,
+                                            max_objects):
+        if object_id is None:
+            # Soft, external and user-defined links are not followed
+            continue
+        name = _decode_hdf5_name(name)
+        with h5py._hl.base.phil:
+            result = func(name, group[name])
+        if result is not None:
+            return result
+    return None
+
+
+def check_hdf5_self_contained(h5, max_depth=HDF5_MAX_DEPTH,
+                              max_objects=HDF5_MAX_OBJECTS):
+    """
+    Raise `UnsupportedFormatFeature` if an open HDF5 file takes data from
+    another file: through an external link (or any link other than a hard
+    or soft link), a dataset with external raw storage or a virtual
+    dataset. HDF5 resolves these by opening the other file, so reading such
+    a file would read other files of the machine it is parsed on.
+
+    Files with groups nested deeper than `max_depth` or with more than
+    `max_objects` links are refused as well: HDF5's own traversals recurse
+    and would exhaust the stack or take quadratic time on them. The walk
+    here visits objects in the same order as `visit_hdf5`, which readers
+    use instead of `visititems`, so that the depth checked here is the
+    depth they reach. It does not recurse, visits every object once and
+    builds no high-level objects. Call this right after opening the file,
+    before reading or traversing anything else.
+
+    Datasets reachable only through object references are not visited; no
+    reader follows references.
+    """
+    import h5py
+
+    from ..Exceptions import UnsupportedFormatFeature
+
+    def refuse(name, what):
+        raise UnsupportedFormatFeature(
+            f"HDF5 object `/{_decode_hdf5_name(name)}` {what}; this is not "
+            f"supported."
+        )
+
+    for name, link_type, object_id, object_type in _walk_hdf5(
+            h5.id, max_depth, max_objects):
+        if link_type == h5py.h5l.TYPE_SOFT:
+            # Names an object of this file by path; it is checked where
+            # it is hard-linked
+            continue
+        if link_type != h5py.h5l.TYPE_HARD:
+            refuse(name, "is an external or user-defined link, which can "
+                         "lead to another file")
+        if object_type == h5py.h5i.DATASET:
+            plist = object_id.get_create_plist()
+            if plist.get_external_count() > 0:
+                refuse(name, "stores its data in another file (external "
+                             "storage)")
+            if plist.get_layout() == h5py.h5d.VIRTUAL:
+                refuse(name, "maps data from another file (virtual "
+                             "dataset)")
+
+
 def check_stream_size(fobj, expected_size, size=None):
     """
     Raise `CorruptFile` if the stream is shorter than `expected_size` bytes,

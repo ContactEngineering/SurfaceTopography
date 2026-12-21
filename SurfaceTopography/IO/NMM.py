@@ -23,7 +23,6 @@
 #
 import io
 import os
-import zipfile
 
 import dateutil.parser
 import numpy as np
@@ -31,6 +30,7 @@ import numpy as np
 from ..Exceptions import CorruptFile, MetadataAlreadyFixedByFile
 from ..Support.UnitConversion import get_unit_conversion_factor, mangle_length_unit_utf8
 from ..UniformLineScanAndTopography import Topography
+from .limits import open_zip
 from .Reader import ChannelInfo, MagicMatch, ReaderBase
 
 #
@@ -143,7 +143,7 @@ DAT files per scan line. Each scan is reported as a separate channel.
         self._rtol = rtol
         if callable(fobj):
             fobj = fobj()
-        with zipfile.ZipFile(fobj, "r") as z:
+        with open_zip(fobj) as z:
             filenames = [
                 fn
                 for fn in z.namelist()
@@ -351,7 +351,7 @@ DAT files per scan line. Each scan is reported as a separate channel.
         fobj = self._fobj
         if callable(fobj):
             fobj = fobj()
-        with zipfile.ZipFile(fobj, "r") as z:
+        with open_zip(fobj) as z:
             lines = [
                 self._read(
                     z.open(f"{self._prefix}_{channel_index+1}_{i+1}.dsc", "r"),
