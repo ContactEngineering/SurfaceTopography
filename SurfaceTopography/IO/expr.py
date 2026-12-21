@@ -185,16 +185,17 @@ def _isnan(value):
 
 
 def _zstd_reader(stream_obj):
-    import zstandard
+    from .limits import zstd_stream
 
-    return zstandard.ZstdDecompressor().stream_reader(stream_obj)
+    return zstd_stream(stream_obj)
 
 
 def _zlib_reader(stream_obj):
     import io
-    import zlib
 
-    return io.BytesIO(zlib.decompress(stream_obj.read()))
+    from .limits import zlib_decompress
+
+    return io.BytesIO(zlib_decompress(stream_obj.read()))
 
 
 # Named function registry. This is the fixed set of primitives that an

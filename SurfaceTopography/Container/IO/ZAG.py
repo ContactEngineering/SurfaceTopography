@@ -47,13 +47,14 @@
 # SOFTWARE.
 #
 
+import contextlib
 import logging
 import ntpath
 import os
-from zipfile import ZipFile
 
 from ...Exceptions import CorruptFile, FileFormatMismatch
 from ...IO.common import parse_xml_element
+from ...IO.limits import MemberCopies, open_zip
 from ..SurfaceContainer import LazySurfaceContainer
 from .Reader import ContainerMember, ContainerReaderBase
 
@@ -69,34 +70,29 @@ class ZAGFileOpener(object):
     as a context manager by `read_container`).
     """
 
-    def __init__(self, fobj, filename):
+    def __init__(self, fobj, filename, copies=None):
         self._fobj = fobj  # file name or stream
         self._filename = filename
+        self._copies = MemberCopies() if copies is None else copies
 
     def __call__(self):
         # `ZipFile` automatically skips the ZAG header (magic + BMP
         # thumbnail) preceding the ZIP archive, since ZIP archives are
         # located through their central directory at the end of the file.
+        #
+        # A copy of the member is returned, made once for format detection
+        # and the reader, which open the member several times in a row
+        return self._copies.open(self._filename, self._open_archive)
+
+    @contextlib.contextmanager
+    def _open_archive(self):
         if hasattr(self._fobj, "read"):
-            zipfile = ZipFile(self._fobj, "r")
-            close_files = [zipfile]
+            with open_zip(self._fobj) as zip_file:
+                yield zip_file
         else:
-            rawfile = open(self._fobj, "rb")
-            zipfile = ZipFile(rawfile, "r")
-            close_files = [zipfile, rawfile]
-        stream = zipfile.open(self._filename, "r")
-        # Close the containing ZipFile (and raw file) together with the
-        # member stream; otherwise file descriptors leak until garbage
-        # collection
-        original_close = stream.close
-
-        def close():
-            original_close()
-            for f in close_files:
-                f.close()
-
-        stream.close = close
-        return stream
+            with open(self._fobj, "rb") as rawfile, \
+                    open_zip(rawfile) as zip_file:
+                yield zip_file
 
 
 class _ReadZONTopography(object):
@@ -198,7 +194,9 @@ class ZAGReader(ContainerReaderBase):
 
             readers = []
             members = []
-            with ZipFile(f, "r") as z:
+            # The measurements share one copy at a time
+            copies = MemberCopies()
+            with open_zip(f) as z:
                 # Parse inventory
                 root = parse_xml_element(z.open(self._INVENTORY_UUID))
                 if root.tag != self._INVENTORY_TAG:
@@ -249,6 +247,7 @@ class ZAGReader(ContainerReaderBase):
                             opener = ZAGFileOpener(
                                 self._fobj,
                                 f"{data_uuid}/{data_path}/{self._ZON_UUID}",
+                                copies,
                             )
                             members += [
                                 ContainerMember(

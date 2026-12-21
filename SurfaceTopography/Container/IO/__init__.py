@@ -32,9 +32,12 @@ import os
 
 from ...Exceptions import (
     CannotDetectFileFormat,
+    DecompressionLimitExceeded,
     ForbiddenXMLFeature,
     UnknownFileFormat,
+    UnsupportedCompressionMethod,
 )
+from ...IO.limits import LimitSettingError
 from .CE import CEReader, write_containers  # noqa: F401
 from .Reader import ContainerMember  # noqa: F401
 from .Schema import (  # noqa: F401
@@ -79,6 +82,10 @@ def detect_format(fobj):
         except ForbiddenXMLFeature:
             # The format matched, and the file is refused
             raise
+        except (DecompressionLimitExceeded, UnsupportedCompressionMethod,
+                LimitSettingError):
+            # A limit concerns the file whatever its format
+            raise
         except Exception as err:
             msg += "tried {}: \n {}\n\n".format(reader.__name__, err)
         finally:
@@ -120,6 +127,10 @@ def open_container(fobj, format=None, **kwargs):
                 return reader(fobj, **kwargs)
             except ForbiddenXMLFeature:
                 # The format matched, and the file is refused
+                raise
+            except (DecompressionLimitExceeded,
+                    UnsupportedCompressionMethod, LimitSettingError):
+                # A limit concerns the file whatever its format
                 raise
             except Exception as err:
                 msg += "tried {}: \n {}\n\n".format(reader.__name__, err)

@@ -29,13 +29,14 @@ import os
 import struct
 import zlib
 from struct import calcsize, unpack
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile
 
 import numpy as np
 
 from ..Exceptions import CorruptFile, FileFormatMismatch
 from .common import check_stream_size, parse_xml_element
 from .expr import Expr
+from .limits import max_decompressed_size, open_zip, zlib_decompress
 
 
 class ValidationError(CorruptFile):
@@ -1189,7 +1190,7 @@ class _ZipMemberProxy:
         self._context = context
 
     def __call__(self, stream_obj):
-        with ZipFile(stream_obj, "r") as zip_file:
+        with open_zip(stream_obj) as zip_file:
             member_stream = self._container._open_member(
                 zip_file, self._member_name, self._context
             )
@@ -1320,7 +1321,7 @@ class ZipContainer(LayoutWithNameBase):
             )
 
         try:
-            with ZipFile(stream_obj, "r") as zip_file:
+            with open_zip(stream_obj) as zip_file:
                 member_names = set(zip_file.namelist())
                 for entry in self._members:
                     if isinstance(entry, ZipMemberLoop):
@@ -1714,7 +1715,9 @@ class ZlibBlockChain(LayoutWithNameBase):
                 # Sanity check on compressed size
                 if 0 < comp_size < 10000000:
                     try:
-                        decompressed = zlib.decompress(data[i:i + comp_size])
+                        decompressed = zlib_decompress(
+                            data[i:i + comp_size], max_decompressed_size()
+                        )
                         if len(decompressed) >= self._min_decompressed_size:
                             return i
                     except zlib.error:
@@ -1742,6 +1745,8 @@ class ZlibBlockChain(LayoutWithNameBase):
         if first_zlib is None:
             return []
 
+        # All blocks together may decompress to at most this many bytes
+        remaining = max_decompressed_size()
         blocks = []
         pos = first_zlib - self._prefix_size  # Start at first prefix
 
@@ -1762,9 +1767,10 @@ class ZlibBlockChain(LayoutWithNameBase):
             # Decompress block
             zlib_start = pos + self._prefix_size
             try:
-                decompressed = zlib.decompress(
-                    data[zlib_start:zlib_start + comp_size]
+                decompressed = zlib_decompress(
+                    data[zlib_start:zlib_start + comp_size], remaining
                 )
+                remaining -= len(decompressed)
                 blocks.append({
                     'elem_offset': elem_offset,
                     'elem_per_block': elem_per_block,
