@@ -42,9 +42,11 @@ from NuMPI.Testing.Fixtures import serial_only
 from SurfaceTopography import open_topography
 from SurfaceTopography.Exceptions import (
     DecompressionLimitExceeded,
+    FileFormatMismatch,
     UnsupportedCompressionMethod,
 )
 from SurfaceTopography.IO import MitutoyoReader
+from SurfaceTopography.IO import Mitutoyo
 
 pytestmark = serial_only
 
@@ -181,6 +183,39 @@ def test_member_holding_more_than_it_declares_with_a_matching_crc():
             MitutoyoReader(workbook)
 
     assert _peak_allocation(attempt) < 8 * MiB
+
+
+def test_archives_that_are_not_workbooks_are_not_read():
+    # Format detection tries the Mitutoyo reader on every ZIP archive. One
+    # that is not a workbook should be told apart by its directory alone,
+    # without reading its members. To tell whether its members were read,
+    # this archive's only member is damaged: reading it raises BadZipFile
+    # for its CRC, which is what happened before the directory check. With
+    # the check, the reader stops at FileFormatMismatch before reading it
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as z:
+        z.writestr("data.npy", b"x" * 1000)
+    data = bytearray(archive.getvalue())
+    data[data.index(b"x" * 1000)] = ord("y")  # breaks the CRC
+    with pytest.raises(FileFormatMismatch):
+        MitutoyoReader(io.BytesIO(bytes(data)))
+
+
+def test_format_detection_does_not_scan_other_archives(monkeypatch):
+    # Opening another ZIP-based format reads none of its members for the
+    # Mitutoyo reader
+    scanned = []
+    original = Mitutoyo.check_zip_contents
+
+    def spy(fobj, *args, **kwargs):
+        # Record each archive the Mitutoyo reader scans, then scan it as usual
+        scanned.append(fobj)
+        return original(fobj, *args, **kwargs)
+
+    monkeypatch.setattr(Mitutoyo, "check_zip_contents", spy)
+    path = os.path.join(os.path.dirname(EXAMPLE), "plux-1.plux")
+    open_topography(path).topography()
+    assert scanned == []
 
 
 def test_refuses_bzip2_members():
