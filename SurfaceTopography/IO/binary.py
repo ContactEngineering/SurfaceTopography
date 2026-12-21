@@ -32,11 +32,10 @@ import zlib
 from struct import calcsize, unpack
 from zipfile import BadZipFile
 
-import defusedxml.ElementTree as ElementTree
 import numpy as np
 
 from ..Exceptions import CorruptFile, FileFormatMismatch
-from .common import check_stream_size
+from .common import check_stream_size, parse_xml_element
 from .expr import Expr
 from .limits import max_decompressed_size, open_zip, zlib_decompress
 
@@ -1241,7 +1240,7 @@ class XMLStructure(LayoutWithNameBase):
         )
 
     def from_stream(self, stream_obj, context):
-        root = ElementTree.parse(stream_obj).getroot()
+        root = parse_xml_element(stream_obj)
         result = self._element_to_dict(root)
         name = self.name(context)
         if name is None:

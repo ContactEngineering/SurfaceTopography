@@ -85,7 +85,7 @@ from ..Support.UnitConversion import (
 )
 from ..UniformLineScanAndTopography import Topography
 from .binary import RawBuffer, TLVContainer
-from .common import OpenFromAny
+from .common import OpenFromAny, parse_xml_element
 from .limits import max_decompressed_size, zlib_decompress
 from .Reader import ChannelInfo, ReaderBase, Skip
 
@@ -588,7 +588,7 @@ recomputed by Mountains.
             text = _decode_cstring(xml_header)
             if text is not None:
                 try:
-                    root = ElementTree.fromstring(text)
+                    root = parse_xml_element(text)
                 except ElementTree.ParseError:
                     root = None
                 if root is not None:

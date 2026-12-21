@@ -33,6 +33,7 @@ import os
 from ...Exceptions import (
     CannotDetectFileFormat,
     DecompressionLimitExceeded,
+    ForbiddenXMLFeature,
     UnknownFileFormat,
     UnsupportedCompressionMethod,
 )
@@ -78,6 +79,9 @@ def detect_format(fobj):
         try:
             reader(fobj)
             return reader.format()
+        except ForbiddenXMLFeature:
+            # The format matched, and the file is refused
+            raise
         except (DecompressionLimitExceeded, UnsupportedCompressionMethod,
                 LimitSettingError):
             # A limit concerns the file whatever its format
@@ -121,6 +125,9 @@ def open_container(fobj, format=None, **kwargs):
         for reader in readers:
             try:
                 return reader(fobj, **kwargs)
+            except ForbiddenXMLFeature:
+                # The format matched, and the file is refused
+                raise
             except (DecompressionLimitExceeded,
                     UnsupportedCompressionMethod, LimitSettingError):
                 # A limit concerns the file whatever its format

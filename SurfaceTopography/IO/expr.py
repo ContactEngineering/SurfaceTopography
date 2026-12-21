@@ -129,9 +129,9 @@ def _is_length_unit(unit, ascii_angstrom=True):
 
 
 def _parse_xml(text):
-    import xmltodict
+    from .common import parse_xml_dict
 
-    return xmltodict.parse(text)
+    return parse_xml_dict(text)
 
 
 def _record_value(record, key):

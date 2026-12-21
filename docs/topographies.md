@@ -413,6 +413,7 @@ Defined in `SurfaceTopography.Exceptions`:
 | `FileFormatMismatch` | the reader cannot interpret the file at all |
 | `UnsupportedFormatFeature` | the format is correct but uses a feature that is not implemented |
 | `CorruptFile` | the format matches but the content is inconsistent |
+| `ForbiddenXMLFeature` | XML in the file has a document type declaration (DTD), which the readers refuse; a `CorruptFile` that format detection reports instead of trying other readers |
 | `UnsupportedSchema` | a [format description](format-description-contract.md) cannot be executed |
 | `MetadataAlreadyFixedByFile` | a metadata argument (e.g. `physical_sizes`) is passed although the file defines it |
 
