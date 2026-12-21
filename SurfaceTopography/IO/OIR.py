@@ -37,6 +37,7 @@ from ..Exceptions import (
     CorruptFile,
     FileFormatMismatch,
     MetadataAlreadyFixedByFile,
+    UnsupportedCompressionMethod,
     UnsupportedFormatFeature,
 )
 from ..Support.UnitConversion import get_unit_conversion_factor, mangle_length_unit_utf8
@@ -578,6 +579,10 @@ containers holding a number of OIR files.
                 for fn in oir_names:
                     try:
                         self._readers += [(fn, OIRReader(z.open(fn, "r")))]
+                    except UnsupportedCompressionMethod:
+                        # A member that may not be decompressed is refused,
+                        # not skipped
+                        raise
                     except UnsupportedFormatFeature:
                         # We ignore files with unsupported features. Those typically do not contain height information.
                         pass

@@ -360,6 +360,23 @@ def test_measurement_reader_refuses_member_over_limit(measurement,
         open_topography(path)
 
 
+def test_packed_oir_refuses_members_it_may_not_decompress(
+        file_format_examples):
+    # A packed OIR file skips OIR members with unsupported features, which
+    # carry no heights; a member compressed with bzip2 is refused instead
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(os.path.join(file_format_examples, "poir-1.poir")) \
+            as source, zipfile.ZipFile(buffer, "w", zipfile.ZIP_BZIP2) as target:
+        for info in source.infolist():
+            target.writestr(info.filename, source.read(info.filename))
+    buffer.seek(0)
+    with pytest.raises(UnsupportedCompressionMethod):
+        POIRReader(buffer)
+    buffer.seek(0)
+    with pytest.raises(UnsupportedCompressionMethod):
+        open_topography(buffer)
+
+
 def test_measurement_reader_checks_when_reopening(measurement, monkeypatch):
     path, reader, reopens = measurement
     opened = reader(path)
