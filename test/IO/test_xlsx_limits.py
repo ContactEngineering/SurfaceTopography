@@ -218,6 +218,31 @@ def test_format_detection_does_not_scan_other_archives(monkeypatch):
     assert scanned == []
 
 
+def test_with_zipfile_rejecting_compression_mismatches(monkeypatch):
+    # Since Python 3.14.11, zipfile refuses to open a member under another
+    # compression method than its local file header names (CPython
+    # gh-161945). The checks must not rely on that, and here every Python
+    # does the same: the workbook still reads
+    original = zipfile.ZipFile.open
+
+    def strict_open(self, name, mode="r", pwd=None, **kwargs):
+        if mode != "r":
+            return original(self, name, mode, pwd, **kwargs)
+        info = name if isinstance(name, zipfile.ZipInfo) else self.getinfo(name)
+        self.fp.seek(info.header_offset + 8)  # compression method
+        (method,) = struct.unpack("<H", self.fp.read(2))
+        if method != info.compress_type:
+            raise zipfile.BadZipFile(
+                f"Compression method for {info.filename!r} differs between "
+                f"the central directory and the local file header."
+            )
+        return original(self, name, mode, pwd, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", strict_open)
+    reader = MitutoyoReader(_workbook())
+    assert reader.topography().nb_grid_pts[0] > 0
+
+
 def test_refuses_bzip2_members():
     # Only stored and deflated members are allowed by default
     with pytest.raises(UnsupportedCompressionMethod):
