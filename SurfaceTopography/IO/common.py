@@ -48,6 +48,33 @@ HDF5_MAX_DEPTH = 64
 HDF5_MAX_OBJECTS = 100_000
 
 
+def _hdf5_link_names(group_id, nb_counted, max_objects):
+    """
+    The names of the links of the HDF5 group `group_id` (a low-level
+    `GroupID`), in increasing order. Raises `UnsupportedFormatFeature` if
+    they and the `nb_counted` links before them number more than
+    `max_objects`; reading stops as soon as they do.
+    """
+    import h5py
+
+    from ..Exceptions import UnsupportedFormatFeature
+
+    names = []
+
+    def collect(name):
+        names.append(name)
+        return True if nb_counted + len(names) > max_objects else None
+
+    group_id.links.iterate(collect, idx_type=h5py.h5.INDEX_NAME,
+                           order=h5py.h5.ITER_INC)
+    if nb_counted + len(names) > max_objects:
+        raise UnsupportedFormatFeature(
+            f"The HDF5 file holds more than {max_objects} objects; "
+            f"this is not supported."
+        )
+    return names
+
+
 def _walk_hdf5(group, max_depth, max_objects):
     """
     Walk the HDF5 group `group` (a low-level `GroupID`) the way HDF5's own
@@ -65,29 +92,18 @@ def _walk_hdf5(group, max_depth, max_objects):
     with `object_id` and `object_type` None and not followed.
 
     Raises `UnsupportedFormatFeature` when a group lies deeper than
-    `max_depth` below `group`, or when the walk meets more than
-    `max_objects` links. The depth limit applies to the path the walk
-    takes, which is the path HDF5's traversal takes.
+    `max_depth` below `group`, or when the groups it enters hold more than
+    `max_objects` links. Links count as their group's names are read,
+    before any of them is visited, so that the names waiting in the groups
+    on the walk's path never number more than `max_objects`. The depth
+    limit applies to the path the walk takes, which is the path HDF5's
+    traversal takes.
     """
     import h5py
 
     from ..Exceptions import UnsupportedFormatFeature
 
     nb_links = 0
-
-    def link_names(group_id):
-        # The names of the links of a group, in increasing order; no more
-        # than are left before the limit on the number of links is exceeded
-        names = []
-        nb_left = max_objects - nb_links
-
-        def collect(name):
-            names.append(name)
-            return True if len(names) > nb_left else None
-
-        group_id.links.iterate(collect, idx_type=h5py.h5.INDEX_NAME,
-                               order=h5py.h5.ITER_INC)
-        return names
 
     # Objects with more than one hard link that were yielded, and groups
     # that were entered
@@ -97,19 +113,15 @@ def _walk_hdf5(group, max_depth, max_objects):
     entered.add(info.addr)
     if info.rc > 1:
         yielded.add(info.addr)
-    stack = [(group, b"", 0, iter(link_names(group)))]
+    names = _hdf5_link_names(group, nb_links, max_objects)
+    nb_links += len(names)
+    stack = [(group, b"", 0, iter(names))]
     while stack:
         parent, prefix, depth, names = stack[-1]
         link_name = next(names, None)
         if link_name is None:
             stack.pop()
             continue
-        nb_links += 1
-        if nb_links > max_objects:
-            raise UnsupportedFormatFeature(
-                f"The HDF5 file holds more than {max_objects} objects; "
-                f"this is not supported."
-            )
         name = prefix + link_name
         link_type = parent.links.get_info(link_name).type
         if link_type != h5py.h5l.TYPE_HARD:
@@ -131,8 +143,9 @@ def _walk_hdf5(group, max_depth, max_objects):
         if object_type == h5py.h5i.GROUP and info.addr not in entered:
             if info.rc > 1:
                 entered.add(info.addr)
-            stack.append((child, name + b"/", depth + 1,
-                          iter(link_names(child))))
+            names = _hdf5_link_names(child, nb_links, max_objects)
+            nb_links += len(names)
+            stack.append((child, name + b"/", depth + 1, iter(names)))
 
 
 def _decode_hdf5_name(name):

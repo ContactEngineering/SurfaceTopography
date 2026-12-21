@@ -34,6 +34,7 @@ import os
 import random
 import shutil
 import time
+import tracemalloc
 
 import h5py
 import numpy as np
@@ -428,6 +429,32 @@ def test_visit_hdf5_limits_depth_and_number_of_objects(tmp_path):
             visit_hdf5(f, lambda name, obj: None, max_depth=9)
         with pytest.raises(UnsupportedFormatFeature, match="objects"):
             visit_hdf5(f, lambda name, obj: None, max_objects=15)
+
+
+def test_walk_counts_links_before_descending(tmp_path):
+    # A chain of 63 groups, each with 500 links: the walk descends first
+    # ("0next" sorts first), so the names of every group on the chain wait
+    # to be visited. They count towards the limit when they are read, so
+    # no more than about the limit of them is held at once, not 63 times
+    # as many
+    path = tmp_path / "wide.h5"
+    with h5py.File(path, "w") as f:
+        f["data"] = np.zeros(1)
+        group = f
+        for _ in range(63):
+            for i in range(500):
+                group[f"d{i:04d}"] = f["data"]
+            group = group.create_group("0next")
+    with h5py.File(path, "r") as f:
+        tracemalloc.start()
+        try:
+            with pytest.raises(UnsupportedFormatFeature, match="objects"):
+                visit_hdf5(f, lambda name, obj: None, max_objects=1000)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+    # About 50 kB; 1.5 MB when every group on the path held its names
+    assert peak < 256 * 1024
 
 
 def test_check_accepts_soft_links_and_cycles(tmp_path):
