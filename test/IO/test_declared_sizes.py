@@ -40,6 +40,7 @@ import pytest
 
 from SurfaceTopography.Exceptions import CorruptFile
 from SurfaceTopography.IO import EZDReader, NMMReader, OPDxReader, XYZReader
+from SurfaceTopography.IO import OPDx, common
 from SurfaceTopography.IO.binary import BinaryArray, _read_exactly
 from SurfaceTopography.IO.MNT import _decode_block_array
 from SurfaceTopography.IO.OPDx import DEKTAK_STRING, DEKTAK_STRING_LIST, MAGIC
@@ -123,6 +124,31 @@ def test_xyz_bins_that_need_a_grid_larger_than_the_points(tmp_path):
 
 def _opdx_name(name):
     return struct.pack("<I", len(name)) + name
+
+
+def test_opdx_finds_the_size_of_the_stream_once(file_format_examples,
+                                                monkeypatch):
+    # Finding the size of a compressed stream decompresses it to the end;
+    # done for every item that is checked, parsing takes time proportional
+    # to the number of items times the size of the file
+    with open(f"{file_format_examples}/opdx-1.opdx", "rb") as f:
+        data = f.read()
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("measurement.opdx", data)
+    calls = []
+    original = common.stream_size
+
+    def counting(stream):
+        calls.append(stream)
+        return original(stream)
+
+    # Wherever the size is found
+    monkeypatch.setattr(common, "stream_size", counting)
+    monkeypatch.setattr(OPDx, "stream_size", counting, raising=False)
+    with zipfile.ZipFile(archive) as z:
+        OPDxReader(z.open("measurement.opdx"))
+    assert len(calls) == 1
 
 
 def test_opdx_string_list_beyond_the_end_of_the_file():

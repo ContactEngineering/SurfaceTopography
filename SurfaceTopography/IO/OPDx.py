@@ -28,6 +28,7 @@
 # Reference information and implementations:
 # https://sourceforge.net/p/gwyddion/code/HEAD/tree/trunk/gwyddion/modules/file/dektakvca.c
 
+import weakref
 from collections import namedtuple
 
 import dateutil.parser
@@ -41,7 +42,7 @@ from ..Exceptions import (
 from ..Support.UnitConversion import get_unit_conversion_factor, mangle_length_unit_utf8
 from ..UniformLineScanAndTopography import Topography, UniformLineScan
 from . import processing as P
-from .common import OpenFromAny, check_stream_size
+from .common import OpenFromAny, check_stream_size, stream_size
 from .Reader import ChannelInfo, ReaderBase
 
 MAGIC = b"VCA DATA\x01\x00\x00\x55"
@@ -435,7 +436,7 @@ def _read_item(stream, manifest, prefix="", offset=0):
     ):
         length = _read_varlen(stream)
         start = stream.tell()
-        check_stream_size(stream, start + length)
+        _check_stream_size(stream, start + length)
         while _read_item(stream, manifest, prefix=path):
             pass
         # There are two bytes at the end of every container with unknown purpose...
@@ -467,7 +468,7 @@ def _read_item(stream, manifest, prefix="", offset=0):
             unit = _read_unit_data(stream)
             count = _read_scalar(stream, "<u8")
             # Skip over data
-            check_stream_size(stream, start + length)
+            _check_stream_size(stream, start + length)
             stream.seek(start + length)
             data = (unit, count)
         else:
@@ -598,6 +599,20 @@ def read_dimension2d_content(stream):
     return DektakUnit(name, symbol, value, extra), divisor
 
 
+# Size of each stream parsed, found once: for a compressed stream, finding
+# it decompresses the stream to its end
+_stream_sizes = weakref.WeakKeyDictionary()
+
+
+def _check_stream_size(stream, expected_size):
+    """`check_stream_size` with the size of `stream` found once."""
+    try:
+        size = _stream_sizes[stream]
+    except KeyError:
+        size = _stream_sizes[stream] = stream_size(stream)
+    check_stream_size(stream, expected_size, size=size)
+
+
 # Reading from a file allocates the length asked for before reading it;
 # lengths above this are first checked against the size of the file
 _CHECK_LENGTH_ABOVE = 1024**2
@@ -605,7 +620,7 @@ _CHECK_LENGTH_ABOVE = 1024**2
 
 def _read_bytes(stream, length):
     if length is not None and length > _CHECK_LENGTH_ABOVE:
-        check_stream_size(stream, stream.tell() + length)
+        _check_stream_size(stream, stream.tell() + length)
     return stream.read(length)
 
 
@@ -655,7 +670,7 @@ def _read_string_list(stream):
     start = stream.tell()
     # Within the file, each name read moves forward; at its end a read
     # returns nothing and the loop would not end
-    check_stream_size(stream, start + length)
+    _check_stream_size(stream, start + length)
     data = []
     while stream.tell() < start + length:
         s = _read_name(stream)
@@ -673,7 +688,7 @@ def _read_double_array(stream):
     length = _read_varlen(stream)
     data = (stream.tell(), length)
     # Skip over data
-    check_stream_size(stream, stream.tell() + length)
+    _check_stream_size(stream, stream.tell() + length)
     stream.seek(length, 1)
     return data  # This is start position and length of the buffer
 
@@ -696,7 +711,7 @@ def _read_matrix(stream):
     length -= 8  # Remove xres and yres
     data = (some_int, another_name, stream.tell(), length, xres, yres)
     # Skip over data
-    check_stream_size(stream, stream.tell() + length)
+    _check_stream_size(stream, stream.tell() + length)
     stream.seek(length, 1)
     return data
 
@@ -711,7 +726,7 @@ def _read_anon_matrix(stream):
     length -= 8  # Remove xres and yres
     data = (None, None, stream.tell(), length, xres, yres)
     # Skip over data
-    check_stream_size(stream, stream.tell() + length)
+    _check_stream_size(stream, stream.tell() + length)
     stream.seek(length, 1)
     return data
 
