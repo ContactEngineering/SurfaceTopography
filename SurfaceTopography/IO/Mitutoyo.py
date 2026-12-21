@@ -31,11 +31,12 @@ import zipfile
 import dateutil.parser
 import numpy as np
 
-from ..Exceptions import FileFormatMismatch, MetadataAlreadyFixedByFile
+from ..Exceptions import FileFormatMismatch, ForbiddenXMLFeature, MetadataAlreadyFixedByFile
 from ..NonuniformLineScan import NonuniformLineScan
 from ..Support.UnitConversion import get_unit_conversion_factor
 from ..UniformLineScanAndTopography import UniformLineScan
 from . import processing as P
+from .common import refuse_dtd
 from .limits import check_zip_contents
 from .Reader import ChannelInfo, MagicMatch, ReaderBase
 
@@ -66,6 +67,21 @@ def _check_is_workbook(fobj):
         raise FileFormatMismatch(
             f"Not an xlsx workbook: the archive has no {', '.join(missing)}."
         )
+
+
+def _refuse_dtds(fobj):
+    """Raise `ForbiddenXMLFeature` if a part of the xlsx workbook `fobj` has
+    a document type declaration. Reads each part only up to its root
+    element; a file object is left at the position it had."""
+    position = fobj.tell() if hasattr(fobj, "read") else None
+    try:
+        with zipfile.ZipFile(fobj) as archive:
+            for info in archive.infolist():
+                with archive.open(info) as part:
+                    refuse_dtd(part)
+    finally:
+        if position is not None:
+            fobj.seek(position)
 
 
 class MitutoyoReader(ReaderBase):
@@ -113,6 +129,15 @@ latter are reported as metadata.
         """
 
         import openpyxl
+        from defusedxml import DefusedXmlException
+
+        # openpyxl refuses XML entities only when it parses with defusedxml,
+        # which OPENPYXL_DEFUSEDXML=False switches off
+        if not openpyxl.DEFUSEDXML:
+            raise RuntimeError(
+                "openpyxl parses without defusedxml (OPENPYXL_DEFUSEDXML is "
+                "set to False); Excel files are not read without it."
+            )
 
         if callable(fobj):
             fobj = fobj()
@@ -122,6 +147,9 @@ latter are reported as metadata.
         # openpyxl opens the workbook with its own zipfile.ZipFile and reads
         # whole members: hold it to the decompression limits first
         check_zip_contents(fobj)
+        # defusedxml refuses entities, but not other DTDs (attribute defaults
+        # can still multiply a document): refuse them in every part
+        _refuse_dtds(fobj)
         try:
             wb = openpyxl.load_workbook(fobj)
             _data = wb["DATA"]
@@ -130,6 +158,17 @@ latter are reported as metadata.
         except openpyxl.utils.exceptions.InvalidFileException as exc:
             # reraise openpyxl exceptions as IOError
             raise IOError(exc)
+        except Exception as exc:
+            # openpyxl wraps defusedxml's refusal in errors of its own
+            cause = exc
+            while cause is not None:
+                if isinstance(cause, DefusedXmlException):
+                    raise ForbiddenXMLFeature(
+                        f"XML in the file declares entities, which the readers "
+                        f"refuse ({cause})."
+                    ) from exc
+                cause = cause.__cause__ or cause.__context__
+            raise
         else:
             _x_cells, _h_cells = _data["E:F"]
             _x = np.array([cell.value for cell in _x_cells if cell.value is not None])

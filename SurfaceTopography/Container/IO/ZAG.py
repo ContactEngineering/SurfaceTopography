@@ -52,9 +52,8 @@ import logging
 import ntpath
 import os
 
-import defusedxml.ElementTree as ElementTree
-
 from ...Exceptions import CorruptFile, FileFormatMismatch
+from ...IO.common import parse_xml_element
 from ...IO.limits import MemberCopies, open_zip
 from ..SurfaceContainer import LazySurfaceContainer
 from .Reader import ContainerMember, ContainerReaderBase
@@ -199,7 +198,7 @@ class ZAGReader(ContainerReaderBase):
             copies = MemberCopies()
             with open_zip(f) as z:
                 # Parse inventory
-                root = ElementTree.parse(z.open(self._INVENTORY_UUID)).getroot()
+                root = parse_xml_element(z.open(self._INVENTORY_UUID))
                 if root.tag != self._INVENTORY_TAG:
                     raise CorruptFile(
                         f"Found {root.tag} for toplevel inventory XML item, but expected "
@@ -212,7 +211,7 @@ class ZAGReader(ContainerReaderBase):
                     data_uuid = os.path.split(item_path)[0]
 
                     # Parse per item inventory
-                    item_root = ElementTree.parse(z.open(item_path)).getroot()
+                    item_root = parse_xml_element(z.open(item_path))
                     if item_root.tag == self._MEASUREMENT_TAG:
                         for data in item_root.findall(self._DATA_TAG):
                             data_path = data.find(self._PATH_TAG).text

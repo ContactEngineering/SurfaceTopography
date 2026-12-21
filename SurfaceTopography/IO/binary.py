@@ -23,6 +23,7 @@
 #
 
 import inspect
+import io
 import math
 import numbers
 import os
@@ -31,11 +32,10 @@ import zlib
 from struct import calcsize, unpack
 from zipfile import BadZipFile
 
-import defusedxml.ElementTree as ElementTree
 import numpy as np
 
 from ..Exceptions import CorruptFile, FileFormatMismatch
-from .common import check_stream_size
+from .common import check_stream_size, parse_xml_element
 from .expr import Expr
 from .limits import max_decompressed_size, open_zip, zlib_decompress
 
@@ -57,13 +57,69 @@ def _identity(x):
     return x
 
 
+# Size of the pieces in which streams other than files are read
+_PIECE_SIZE = 1024**2
+
+
+def _file_size(stream_obj):
+    """
+    Size of the file `stream_obj` reads, if it reads a file of the
+    operating system directly (`FileIO`, or a buffered reader or
+    reader-writer around one); None for other streams, including buffered
+    readers around streams in memory or gzip streams, whose file (if any)
+    does not hold what they return.
+    """
+    raw = stream_obj
+    if type(stream_obj) in (io.BufferedReader, io.BufferedRandom):
+        raw = stream_obj.raw
+    if type(raw) is io.FileIO:
+        return os.fstat(raw.fileno()).st_size
+    return None
+
+
 def _read_exactly(stream_obj, size):
     """
     Read `size` bytes from the stream; raise `CorruptFile` if the stream
-    ends before (i.e. the file is truncated).
+    ends before (i.e. the file is truncated), or if `size` is negative.
+
+    Buffered streams allocate the size asked for before reading. For a file
+    the size is checked against what is left of it first; other streams
+    (gzip, archive members, wrappers) are read in pieces, so that no more
+    is allocated than they hold. Streams in memory return no more than they
+    hold.
     """
     size = int(size)
-    data = stream_obj.read(size)
+    if size < 0:
+        raise CorruptFile(f"A data block declares a negative size ({size}).")
+    file_size = _file_size(stream_obj)
+    if file_size is not None:
+        # A file on disk (opened with `open`, in any mode): its size is
+        # known, so a declared size beyond its end is refused before
+        # reading, which would allocate it
+        if stream_obj.tell() + size > file_size:
+            raise CorruptFile(
+                f"A data block declares {size} bytes, but the file has "
+                f"{file_size - stream_obj.tell()} bytes left; it is probably "
+                f"truncated."
+            )
+        data = stream_obj.read(size)
+    elif type(stream_obj) is io.BytesIO or size <= _PIECE_SIZE:
+        # Data in memory, which returns no more than it holds without
+        # allocating more, or a small block of any stream: read at once
+        data = stream_obj.read(size)
+    else:
+        # A large block of a stream whose size is unknown (gzip, archive
+        # members, buffers around other streams): read in pieces, so that
+        # memory grows only with the data the stream actually holds
+        pieces = []
+        nb_left = size
+        while nb_left > 0:
+            piece = stream_obj.read(min(nb_left, _PIECE_SIZE))
+            if not piece:
+                break
+            pieces.append(piece)
+            nb_left -= len(piece)
+        data = b"".join(pieces)
     if len(data) < size:
         raise CorruptFile(
             f"The file ended after {len(data)} of {size} bytes of a data block; it is "
@@ -351,6 +407,18 @@ class BinaryStructure(LayoutWithNameBase):
             return {name: local_context}
 
 
+def _array_size(shape, dtype):
+    """
+    Size in bytes of an array of the declared shape. Multiplies Python
+    integers, which cannot overflow as NumPy's can; negative dimensions
+    raise `CorruptFile`.
+    """
+    shape = [int(n) for n in np.atleast_1d(shape)]
+    if any(n < 0 for n in shape):
+        raise CorruptFile(f"An array declares a negative dimension: {shape}.")
+    return math.prod(shape) * dtype.itemsize
+
+
 class BinaryArray:
     def __init__(self, name, shape, dtype, conversion_fun=_identity, mask_fun=None):
         """
@@ -428,7 +496,11 @@ class BinaryArray:
 
         file_pos = stream_obj.tell()
 
-        stream_obj.seek(np.prod(shape) * dtype.itemsize, os.SEEK_CUR)
+        nb_bytes = _array_size(shape, dtype)
+        file_size = _file_size(stream_obj)
+        if file_size is not None:
+            check_stream_size(stream_obj, file_pos + nb_bytes, size=file_size)
+        stream_obj.seek(nb_bytes, os.SEEK_CUR)
 
         return {self.name(context): ReaderProxy(self, context, file_pos)}
 
@@ -457,7 +529,7 @@ class BinaryArray:
         else:
             dtype = self._dtype
 
-        buffer = _read_exactly(stream_obj, np.prod(shape) * dtype.itemsize)
+        buffer = _read_exactly(stream_obj, _array_size(shape, dtype))
         arr = np.frombuffer(buffer, dtype=dtype).reshape(shape)
         if self._mask_fun is not None:
             arr = np.ma.masked_array(arr, mask=self._mask_fun(arr, context))
@@ -1168,7 +1240,7 @@ class XMLStructure(LayoutWithNameBase):
         )
 
     def from_stream(self, stream_obj, context):
-        root = ElementTree.parse(stream_obj).getroot()
+        root = parse_xml_element(stream_obj)
         result = self._element_to_dict(root)
         name = self.name(context)
         if name is None:
