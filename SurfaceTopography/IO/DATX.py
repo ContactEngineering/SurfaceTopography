@@ -35,7 +35,7 @@ from ..Exceptions import (
 )
 from ..Support.UnitConversion import get_unit_conversion_factor, mangle_length_unit_utf8
 from ..UniformLineScanAndTopography import Topography
-from .common import check_hdf5_self_contained
+from .common import check_hdf5_self_contained, visit_hdf5
 from .Reader import ChannelInfo, MagicMatch, ReaderBase
 
 
@@ -198,7 +198,7 @@ the topography map, its units and undefined data points.
                         instrument_name = find_attr(obj, 'System Type')
 
                 if 'Attributes' in h5:
-                    h5['Attributes'].visititems(visit_func)
+                    visit_hdf5(h5['Attributes'], visit_func)
 
             if serial is not None:
                 if isinstance(serial, bytes):
