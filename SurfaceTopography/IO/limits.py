@@ -60,6 +60,7 @@ import io
 import os
 import re
 import shutil
+import struct
 import tempfile
 import threading
 import weakref
@@ -359,6 +360,79 @@ def open_zip(fobj):
         raise
     zip_file._set_limits(_Budget(archive_limit), methods)
     return zip_file
+
+
+def check_zip_contents(fobj):
+    """
+    Read every member of the ZIP archive `fobj` within the limits of
+    `open_zip`, discarding the data. For archives that a third-party library
+    opens with its own `zipfile.ZipFile`: check them with this first. A file
+    object is left at the position it had.
+
+    A deflated member is also decompressed in full, in bounded pieces: read
+    to its declared size, a member holding more data can look intact, while
+    `zipfile.ZipFile.read` decompresses all of its data at once.
+
+    Raises the errors of `open_zip`, and `zipfile.BadZipFile` for a member
+    that is damaged or holds other data than it declares.
+    """
+    position = fobj.tell() if hasattr(fobj, "read") else None
+    try:
+        with open_zip(fobj) as zip_file:
+            deflated = []
+            for info in zip_file.infolist():
+                with zip_file.open(info) as member:
+                    while member.read(CHUNK_SIZE):
+                        pass
+                if info.compress_type == zipfile.ZIP_DEFLATED:
+                    deflated.append(info)
+        if deflated:
+            if position is None:
+                with open(fobj, "rb") as archive:
+                    for info in deflated:
+                        _check_deflated_size(archive, info)
+            else:
+                for info in deflated:
+                    _check_deflated_size(fobj, info)
+    finally:
+        if position is not None:
+            fobj.seek(position)
+
+
+# Local file header of a ZIP member: signature, then fixed fields, of which
+# the lengths of the name and the extra field are the last two
+_LOCAL_HEADER = struct.Struct("<4s22xHH")
+
+
+def _check_deflated_size(archive, info):
+    """Raise `zipfile.BadZipFile` if the deflated data of member `info`
+    decompresses to more than its declared size. Reads the member's raw data
+    from the binary file `archive`, after its local file header, and
+    decompresses it in pieces of at most `CHUNK_SIZE`."""
+    archive.seek(info.header_offset)
+    header = archive.read(_LOCAL_HEADER.size)
+    if len(header) != _LOCAL_HEADER.size or header[:4] != b"PK\x03\x04":
+        raise zipfile.BadZipFile(
+            f"Archive member `{info.filename}` has no local file header."
+        )
+    _, name_length, extra_length = _LOCAL_HEADER.unpack(header)
+    archive.seek(name_length + extra_length, io.SEEK_CUR)
+    decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
+    nb_left = info.compress_size
+    nb_decompressed = 0
+    while not decompressor.eof:
+        data = decompressor.unconsumed_tail
+        if not data:
+            data = archive.read(min(CHUNK_SIZE, nb_left))
+            if not data:
+                break
+            nb_left -= len(data)
+        nb_decompressed += len(decompressor.decompress(data, CHUNK_SIZE))
+        if nb_decompressed > info.file_size:
+            raise zipfile.BadZipFile(
+                f"Archive member `{info.filename}` holds more data than "
+                f"the {info.file_size} bytes it declares."
+            )
 
 
 class _Copy:
