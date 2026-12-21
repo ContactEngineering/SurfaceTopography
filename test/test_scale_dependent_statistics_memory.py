@@ -206,3 +206,27 @@ def test_memory_does_not_grow_with_the_number_of_scales():
     # 40 scales x 2 directions at once would be 80 arrays of the heights' size
     assert many < few + 4 * heights_bytes
     assert many < 20 * heights_bytes
+
+
+@serial_only
+@pytest.mark.parametrize(
+    "scale_factor, distance", [([1, 2], [0.2, 0.4]), (2, 0.4), ([1, 2], 0.4)]
+)
+def test_scale_factor_and_distance_together_are_rejected(map2d, scale_factor, distance):
+    with pytest.raises(ValueError, match="either `scale_factor` or `distance`"):
+        map2d.scale_dependent_statistical_property(
+            _msq, scale_factor=scale_factor, distance=distance, reliable=False
+        )
+
+
+@serial_only
+@pytest.mark.parametrize(
+    "scales", [dict(distance=[0.2, 0.7]), dict(scale_factor=[1, 2]), dict()]
+)
+def test_the_reference_is_collected_however_scales_are_given(map2d, scales):
+    dois = set()
+    map2d.scale_dependent_statistical_property(
+        _msq, reliable=False, dois=dois, **scales
+    )
+
+    assert "10.1016/j.apsadv.2021.100190" in dois

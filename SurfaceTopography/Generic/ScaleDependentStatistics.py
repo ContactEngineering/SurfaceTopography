@@ -32,7 +32,6 @@ from ..Support import doi
 from ..Support.Regression import make_grid
 
 
-@doi('10.1016/j.apsadv.2021.100190')
 def _distance_from_scale_factor(self, scale_factor, n):
     """Physical distance of a derivative's stencil scaled by `scale_factor`.
 
@@ -45,6 +44,7 @@ def _distance_from_scale_factor(self, scale_factor, n):
     return np.asarray(scale_factor) * n * np.mean(self.pixel_size)
 
 
+@doi('10.1016/j.apsadv.2021.100190')
 def scale_dependent_statistical_property(self, func, n=1, scale_factor=None, distance=None, reliable=True,
                                          interpolation='linear', progress_callback=None,
                                          collocation='log', nb_points=None, nb_points_per_decade=10, threshold=4):
@@ -156,6 +156,8 @@ def scale_dependent_statistical_property(self, func, n=1, scale_factor=None, dis
         lower, upper = self.bandwidth()
         distance, _ = make_grid(collocation, n * lower, upper, nb_points=nb_points,
                                 nb_points_per_decade=nb_points_per_decade)
+    if scale_factor is not None and distance is not None:
+        raise ValueError("Please specify either `scale_factor` or `distance`")
     try:
         scales = list(scale_factor if scale_factor is not None else distance)
         nb_scales = len(scales)
