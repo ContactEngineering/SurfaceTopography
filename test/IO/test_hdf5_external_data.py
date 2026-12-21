@@ -96,12 +96,12 @@ def _point_elsewhere(tmp_path, group, name, kind, shape, attrs={}):
 def _read(reader_class, path, as_stream, physical_sizes=(1.0, 1.0)):
     """Heights of the first channel. DATX files store their physical sizes;
     the other formats need them given."""
+    # The reader is closed before the stream it reads from, as h5py needs
     if as_stream:
-        with open(path, "rb") as f:
-            reader = reader_class(f)
+        with open(path, "rb") as f, reader_class(f) as reader:
             return reader.topography(physical_sizes=physical_sizes).heights()
-    reader = reader_class(str(path))
-    return reader.topography(physical_sizes=physical_sizes).heights()
+    with reader_class(str(path)) as reader:
+        return reader.topography(physical_sizes=physical_sizes).heights()
 
 
 #
