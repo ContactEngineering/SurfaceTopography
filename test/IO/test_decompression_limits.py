@@ -222,6 +222,25 @@ def test_rereading_counts_against_the_archive_limit(monkeypatch, read):
                 read(member)
 
 
+def test_readline_charges_each_piece_before_the_next(monkeypatch):
+    # A line is charged to the archive's budget piece by piece, not once it
+    # is complete: rereading a 16 MiB member without a newline, with 4 MiB
+    # of the budget left, stops at the limit without reading the whole line
+    monkeypatch.setenv("SURFACETOPOGRAPHY_MAX_ARCHIVE_SIZE", str(20 * MiB))
+    with open_zip(_zip({"a": bytes(16 * MiB)})) as z:
+        with z.open("a") as member:
+            while member.read(MiB):
+                pass
+
+        def attempt():
+            with z.open("a") as member:
+                with pytest.raises(DecompressionLimitExceeded,
+                                   match="archive"):
+                    member.readline()
+
+        assert _peak_allocation(attempt) < 8 * MiB
+
+
 def test_seeking_back_counts_the_data_read_again(monkeypatch):
     monkeypatch.setenv("SURFACETOPOGRAPHY_MAX_ARCHIVE_SIZE", str(5 * MiB))
     with open_zip(_zip({"a": os.urandom(MiB)})) as z, z.open("a") as member:

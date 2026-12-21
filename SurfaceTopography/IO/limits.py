@@ -219,11 +219,21 @@ class _BoundedStream(io.BufferedIOBase):
         return len(data)
 
     def readline(self, size=-1):
-        # zipfile finds the line end in its buffer, which it fills by at
-        # most a few hundred bytes at a time
-        line = self._member.readline(size)
-        self._budget.charge(len(line))
-        return line
+        # zipfile builds the whole line before returning it: read the line
+        # in pieces of at most CHUNK_SIZE, each charged before the next
+        if size is None or size < 0:
+            size = float("inf")
+        pieces = []
+        while size > 0:
+            piece = self._member.readline(min(size, CHUNK_SIZE))
+            self._budget.charge(len(piece))
+            if not piece:
+                break
+            pieces.append(piece)
+            size -= len(piece)
+            if piece.endswith(b"\n"):
+                break
+        return b"".join(pieces)
 
     def peek(self, size=0):
         # zipfile decompresses up to the size asked for into its buffer,
