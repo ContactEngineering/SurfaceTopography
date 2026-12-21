@@ -329,6 +329,51 @@ def test_detection_reports_an_invalid_setting(file_format_examples,
         open_topography(path)
 
 
+class _TwoProcesses:
+    """
+    Stands in for an MPI communicator of two processes. Nothing runs in
+    parallel: format detection only reads the communicator's `size`. With
+    more than one process, it tries only the readers that can read in
+    parallel (NetCDF, NumPy) and skips the others, such as X3P; if none of
+    the former can read the file, it tries the skipped readers one by one,
+    in the ordinary way, only to name the format in its error. That second
+    pass is what these tests exercise.
+    """
+    size = 2
+
+
+def _x3p_with_bzip2(file_format_examples, tmp_path):
+    """The X3P example, its members compressed with bzip2."""
+    path = tmp_path / "bzip2.x3p"
+    with zipfile.ZipFile(os.path.join(file_format_examples, "x3p-1.x3p")) \
+            as source, zipfile.ZipFile(path, "w", zipfile.ZIP_BZIP2) as target:
+        for info in source.infolist():
+            target.writestr(info.filename, source.read(info.filename))
+    return str(path)
+
+
+def test_parallel_detection_reports_the_limit(file_format_examples,
+                                              monkeypatch):
+    path = _x3p_member_limit(file_format_examples, monkeypatch)
+    with pytest.raises(DecompressionLimitExceeded, match="member"):
+        open_topography(path, communicator=_TwoProcesses())
+
+
+def test_parallel_detection_reports_an_invalid_setting(file_format_examples,
+                                                       monkeypatch):
+    monkeypatch.setenv("SURFACETOPOGRAPHY_MAX_MEMBER_SIZE", "5GiB")
+    path = os.path.join(file_format_examples, "x3p-1.x3p")
+    with pytest.raises(LimitSettingError):
+        open_topography(path, communicator=_TwoProcesses())
+
+
+def test_parallel_detection_reports_bzip2_members(file_format_examples,
+                                                  tmp_path):
+    path = _x3p_with_bzip2(file_format_examples, tmp_path)
+    with pytest.raises(UnsupportedCompressionMethod):
+        open_topography(path, communicator=_TwoProcesses())
+
+
 #
 # Readers that open archives themselves
 #

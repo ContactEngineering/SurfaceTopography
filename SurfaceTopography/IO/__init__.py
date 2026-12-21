@@ -295,10 +295,16 @@ def _open_by_detection(fobj, communicator=None, parallel=True):
                 # if the reader crashes the cursor in the file-like object
                 # has to be set back to the top of the file
                 fobj.seek(0)
-    # Report a matching reader that was skipped for lack of parallel I/O
+    # Report a matching reader that was skipped for lack of parallel I/O:
+    # the skipped readers are tried one by one, without the communicator,
+    # only to name the file's format in the error, not to read it
     for reader in skipped:
         try:
             reader(fobj)
+        except (DecompressionLimitExceeded, UnsupportedCompressionMethod,
+                LimitSettingError):
+            # A limit concerns the file whatever its format
+            raise
         except Exception:
             continue
         finally:
