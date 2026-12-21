@@ -27,6 +27,7 @@ back up must be refused as corrupt, without allocating memory or looping
 according to the declared numbers first.
 """
 
+import gzip
 import io
 import struct
 import threading
@@ -43,6 +44,7 @@ from SurfaceTopography.IO.binary import BinaryArray, _read_exactly
 from SurfaceTopography.IO.MNT import _decode_block_array
 from SurfaceTopography.IO.OPDx import DEKTAK_STRING, DEKTAK_STRING_LIST, MAGIC
 
+MiB = 1024**2
 GiB = 1024**3
 
 
@@ -256,11 +258,45 @@ def test_nmm_line_length_beyond_the_data(file_format_examples, tmp_path):
     assert _peak_allocation(read) < 256 * 1024**2
 
 
-def test_declared_block_longer_than_the_file(tmp_path):
-    # Reading from a file allocates the length asked for before reading
+def _write(path, data, opener):
+    """Write `data` to `path`, compressed if `opener` is "gzip"."""
+    if opener == "gzip":
+        with gzip.open(path, "wb") as f:
+            f.write(data)
+    else:
+        path.write_bytes(data)
+
+
+def _open(path, opener):
+    """A file opened for reading (rb), for reading and writing (r+b), or a
+    gzip stream."""
+    if opener == "gzip":
+        return gzip.open(path, "rb")
+    return open(path, opener)
+
+
+# Streams that allocate the size asked for before reading
+OPENERS = pytest.mark.parametrize("opener", ["rb", "r+b", "gzip"])
+
+
+@OPENERS
+def test_declared_block_longer_than_the_file(tmp_path, opener):
     path = tmp_path / "block.bin"
-    path.write_bytes(bytes(100))
-    with open(path, "rb") as f:
+    _write(path, bytes(100), opener)
+    with _open(path, opener) as f:
+        _refuses_cheaply(lambda: _read_exactly(f, 4 * GiB))
+
+
+@pytest.mark.parametrize("stream", ["memory", "gzip"])
+def test_blocks_from_buffers_around_other_streams(tmp_path, stream):
+    # A buffered reader need not wrap a file; around a gzip stream its
+    # file descriptor is that of the compressed file, much smaller here
+    data = bytes(range(256)) * (MiB // 256)
+    path = tmp_path / "block.gz"
+    _write(path, data, "gzip")
+    raw = io.BytesIO(data) if stream == "memory" else gzip.open(path, "rb")
+    with io.BufferedReader(raw) as f:
+        assert _read_exactly(f, MiB) == data
         _refuses_cheaply(lambda: _read_exactly(f, 4 * GiB))
 
 
@@ -273,7 +309,13 @@ def test_declared_array_shape_beyond_the_file(tmp_path, shape):
     path = tmp_path / "array.bin"
     path.write_bytes(bytes(1000))
     array = BinaryArray("heights", shape, np.dtype("<f8"))
-    with open(path, "rb") as f:
-        _refuses_cheaply(lambda: array.read(f, {}))
-    with open(path, "rb") as f:
-        _refuses_cheaply(lambda: array.from_stream(f, {}))
+    for opener in ["rb", "r+b", "gzip"]:
+        if opener == "gzip":
+            _write(tmp_path / "array.gz", bytes(1000), opener)
+        with _open(tmp_path / ("array.gz" if opener == "gzip" else "array.bin"),
+                   opener) as f:
+            _refuses_cheaply(lambda: array.read(f, {}))
+    # Opening checks the shape against the size of a file, in either mode
+    for opener in ["rb", "r+b"]:
+        with _open(path, opener) as f:
+            _refuses_cheaply(lambda: array.from_stream(f, {}))
