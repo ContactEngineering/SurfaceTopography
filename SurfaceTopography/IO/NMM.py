@@ -280,7 +280,9 @@ DAT files per scan line. Each scan is reported as a separate channel.
         # x = dat["Lx"].values
         # y = dat["Ly"].values
         # r = np.sqrt((x - x[0]) ** 2 + (y - y[0]) ** 2)
-        h = dat["-Lz+Az"].values
+        # A copy: the column may be a view of an array with all columns of
+        # the file (pandas before 3), which the line would keep in memory
+        h = dat["-Lz+Az"].to_numpy(copy=True)
 
         # Check that the grid information is correct
         if len(h) != self._nb_grid_pts[0]:

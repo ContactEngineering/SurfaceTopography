@@ -284,6 +284,21 @@ def test_nmm_line_length_beyond_the_data(file_format_examples, tmp_path):
     assert _peak_allocation(read) < 256 * 1024**2
 
 
+def test_nmm_lines_hold_only_their_heights(file_format_examples):
+    # The heights of a line are one column of its data file; kept as a view
+    # (pandas before 3 stores the columns in one array), each line read
+    # would keep all of its file's columns in memory until the last line
+    reader = NMMReader(f"{file_format_examples}/nmm-1.zip")
+    prefix = reader._prefix
+    with zipfile.ZipFile(f"{file_format_examples}/nmm-1.zip") as z:
+        heights = reader._read(z.open(f"{prefix}_1_1.dsc"),
+                               z.open(f"{prefix}_1_1.dat"))
+    array = heights
+    while isinstance(array.base, np.ndarray):
+        array = array.base
+    assert array.nbytes == heights.nbytes
+
+
 def _write(path, data, opener):
     """Write `data` to `path`, compressed if `opener` is "gzip"."""
     if opener == "gzip":
