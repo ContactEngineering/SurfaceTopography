@@ -73,6 +73,7 @@ from SurfaceTopography.IO.limits import (
     open_zip,
     zlib_decompress,
 )
+from SurfaceTopography.IO import MNT
 from SurfaceTopography.IO.MNT import _decode_block_array
 
 from .test_zag import build_zag
@@ -524,6 +525,26 @@ def test_mnt_block_decompresses_no_further_than_it_declares():
             _decode_block_array(data, 100)
 
     assert _peak_allocation(attempt) < 8 * MiB
+
+
+def test_mnt_blocks_decompress_no_more_than_the_array(monkeypatch):
+    # Each block fits the array, but all ten start at element 0: together
+    # they would decompress to ten times its size. The array is refused
+    # before the block that would exceed it is decompressed
+    data = _mnt_array(800, [(0, 100, os.urandom(800))] * 10)
+    decompressed = []
+    original = MNT.zlib_decompress
+
+    def counting(*args):
+        # Record the size of each block that is decompressed
+        block = original(*args)
+        decompressed.append(len(block))
+        return block
+
+    monkeypatch.setattr(MNT, "zlib_decompress", counting)
+    with pytest.raises(CorruptFile, match="Inconsistent block"):
+        _decode_block_array(data, 100)
+    assert decompressed == [800]
 
 
 #

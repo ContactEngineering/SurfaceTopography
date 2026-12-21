@@ -244,9 +244,11 @@ def _decode_block_array(data, count):
         pos += 16
         start = offset * element_size
         block_size = nb_elements * element_size
-        # The block must fit the array, and decompress to the size it
-        # declares; it is not decompressed beyond
-        if start + block_size > nb_bytes:
+        # The block must fit the array, the blocks together must not exceed
+        # it, and each must decompress to the size it declares; nothing is
+        # decompressed beyond
+        if (start + block_size > nb_bytes
+                or nb_decompressed + block_size > nb_bytes):
             raise CorruptFile("Inconsistent block in MNT data array.")
         try:
             block = zlib_decompress(data[pos:pos + compressed_size], block_size)
