@@ -31,6 +31,7 @@ safely.
 """
 
 import os
+import random
 import shutil
 import time
 
@@ -39,9 +40,9 @@ import numpy as np
 import pytest
 from NuMPI.Testing.Fixtures import serial_only
 
-from SurfaceTopography.Exceptions import UnsupportedFormatFeature
-from SurfaceTopography.IO import DATXReader, H5Reader, MatReader
-from SurfaceTopography.IO.common import check_hdf5_self_contained
+from SurfaceTopography.Exceptions import CannotDetectFileFormat, UnsupportedFormatFeature
+from SurfaceTopography.IO import DATXReader, H5Reader, MatReader, open_topography
+from SurfaceTopography.IO.common import HDF5_MAX_DEPTH, check_hdf5_self_contained, visit_hdf5
 
 pytestmark = serial_only
 
@@ -95,12 +96,12 @@ def _point_elsewhere(tmp_path, group, name, kind, shape, attrs={}):
 def _read(reader_class, path, as_stream, physical_sizes=(1.0, 1.0)):
     """Heights of the first channel. DATX files store their physical sizes;
     the other formats need them given."""
+    # The reader is closed before the stream it reads from, as h5py needs
     if as_stream:
-        with open(path, "rb") as f:
-            reader = reader_class(f)
+        with open(path, "rb") as f, reader_class(f) as reader:
             return reader.topography(physical_sizes=physical_sizes).heights()
-    reader = reader_class(str(path))
-    return reader.topography(physical_sizes=physical_sizes).heights()
+    with reader_class(str(path)) as reader:
+        return reader.topography(physical_sizes=physical_sizes).heights()
 
 
 #
@@ -304,6 +305,131 @@ def test_check_limits_depth_and_number_of_objects(tmp_path):
             check_hdf5_self_contained(f, max_objects=12)
 
 
+def _aliased_chain(path, depth):
+    """A chain of `depth` nested groups, each also linked from the root.
+    Walked breadth-first, every group is at depth 1; HDF5's traversal goes
+    down the whole chain."""
+    with h5py.File(path, "w") as f:
+        group = f
+        groups = []
+        for _ in range(depth):
+            group = group.create_group("g")
+            groups.append(group)
+        group["heights"] = np.zeros((4, 4))
+        for i, group in enumerate(groups):
+            f[f"a{i:06d}"] = group
+
+
+def test_aliases_do_not_get_round_the_depth_limit(tmp_path):
+    # Readers traverse the file with HDF5's recursive traversal, which goes
+    # as deep as the chain; a chain of 20,000 groups crashed the reader
+    path = tmp_path / "aliased.h5"
+    _aliased_chain(path, HDF5_MAX_DEPTH + 36)
+    with h5py.File(path, "r") as f:
+        with pytest.raises(UnsupportedFormatFeature, match="deep"):
+            check_hdf5_self_contained(f)
+    with pytest.raises(UnsupportedFormatFeature, match="deep"):
+        H5Reader(str(path))
+    # Format detection reports what each reader refused
+    with pytest.raises(CannotDetectFileFormat, match="deep"):
+        open_topography(str(path))
+
+
+def _visited(group, visit):
+    """Names and object types `visit` calls back with, in order."""
+    names = []
+    visit(group, lambda name, obj: names.append((name, type(obj).__name__)))
+    return names
+
+
+def _crafted(path):
+    with h5py.File(path, "w") as f:
+        f["z/heights"] = np.zeros((2, 2))
+        f["b/c/d"] = np.zeros(3)
+        f["b/alias"] = f["z"]  # reached again, under another name
+        f["b/up"] = f["/"]  # cycle
+        f["a_soft"] = h5py.SoftLink("/z/heights")
+        f["\u00e9"] = np.zeros(1)  # sorts by its UTF-8 bytes
+        f["B"] = np.zeros(1)
+        f.create_group("empty")
+
+
+def test_visit_hdf5_visits_like_visititems(tmp_path, file_format_examples):
+    # Readers number channels in the order they visit datasets, so the
+    # bounded walk must visit what visititems does, in the same order
+    _crafted(tmp_path / "crafted.h5")
+    _aliased_chain(tmp_path / "aliased.h5", 10)
+    paths = [tmp_path / "crafted.h5", tmp_path / "aliased.h5"] + [
+        os.path.join(file_format_examples, name)
+        for name in sorted(os.listdir(file_format_examples))
+        if open(os.path.join(file_format_examples, name), "rb").read(8)
+        == b"\x89HDF\r\n\x1a\n"]
+    assert len(paths) > 2
+    for path in paths:
+        with h5py.File(path, "r") as f:
+            expected = _visited(f, h5py.Group.visititems)
+            assert _visited(f, visit_hdf5) == expected, path
+            for name, kind in expected:
+                if kind == "Group":
+                    assert _visited(f[name], visit_hdf5) == \
+                        _visited(f[name], h5py.Group.visititems), (path, name)
+
+
+def _random_file(path, rng):
+    """Groups, datasets, hard links back to any group (aliases and cycles)
+    and soft links, at random."""
+    with h5py.File(path, "w") as f:
+        groups = [f]
+        for _ in range(rng.randint(1, 12)):
+            parent = rng.choice(groups)
+            name = rng.choice("abcB\u00e9_z") + str(rng.randint(0, 3))
+            if name not in parent:
+                groups.append(parent.create_group(name))
+        for i in range(rng.randint(0, 8)):
+            rng.choice(groups)[f"d{rng.choice('abcBz')}{i}"] = np.zeros(2)
+        for i in range(rng.randint(0, 10)):
+            parent, target = rng.choice(groups), rng.choice(groups)
+            name = f"{rng.choice('aBcyz')}l{i}"
+            if name not in parent:
+                parent[name] = target
+        for i in range(rng.randint(0, 3)):
+            rng.choice(groups)[f"s{i}"] = h5py.SoftLink("/")
+
+
+@pytest.mark.parametrize("seed", range(100))
+def test_visit_hdf5_visits_like_visititems_in_random_files(tmp_path, seed):
+    # HDF5 calls back once for an object with several hard links, but may
+    # reach one with a single link again through a cycle; starting from
+    # every group covers cycles leading back above the start
+    path = tmp_path / "random.h5"
+    _random_file(path, random.Random(seed))
+    with h5py.File(path, "r") as f:
+        expected = _visited(f, h5py.Group.visititems)
+        assert _visited(f, visit_hdf5) == expected
+        for name, kind in expected:
+            if kind == "Group":
+                assert _visited(f[name], visit_hdf5) == \
+                    _visited(f[name], h5py.Group.visititems), name
+
+
+def test_visit_hdf5_stops_when_asked(tmp_path):
+    # Like visititems, a value other than None stops the walk and is
+    # returned
+    _crafted(tmp_path / "crafted.h5")
+    with h5py.File(tmp_path / "crafted.h5", "r") as f:
+        assert visit_hdf5(f, lambda name, obj: name if name == "b/c" else None) \
+            == "b/c"
+
+
+def test_visit_hdf5_limits_depth_and_number_of_objects(tmp_path):
+    _aliased_chain(tmp_path / "aliased.h5", 10)
+    with h5py.File(tmp_path / "aliased.h5", "r") as f:
+        with pytest.raises(UnsupportedFormatFeature, match="deep"):
+            visit_hdf5(f, lambda name, obj: None, max_depth=9)
+        with pytest.raises(UnsupportedFormatFeature, match="objects"):
+            visit_hdf5(f, lambda name, obj: None, max_objects=15)
+
+
 def test_check_accepts_soft_links_and_cycles(tmp_path):
     path = tmp_path / "file.h5"
     with h5py.File(path, "w") as f:
@@ -323,19 +449,29 @@ def test_readers_do_not_follow_references(tmp_path, file_format_examples):
     raw = _foreign_raw(tmp_path, 16)
 
     def hide(f, name="hidden"):
-        # An anonymous dataset with external storage, referenced from an
-        # attribute and from a reference dataset
-        anonymous = f.create_dataset(
-            None, shape=(4, 4), dtype="f8",
+        # A dataset with external storage in an anonymous group, which a
+        # link to itself keeps in the file without any path from the root;
+        # referenced from an attribute and from a reference dataset
+        group = h5py.Group(h5py.h5g.create(f.id, None))
+        group["self"] = group
+        hidden = group.create_dataset(
+            "heights", shape=(4, 4), dtype="f8",
             external=[(str(raw), 0, h5py.h5f.UNLIMITED)])
-        f.create_dataset(name, data=anonymous.ref,
-                         dtype=h5py.ref_dtype)
-        return anonymous.ref
+        f.create_dataset(name, data=hidden.ref, dtype=h5py.ref_dtype)
+        return hidden.ref
+
+    def assert_hidden(path, name="hidden"):
+        # The reference leads to the other file's data, and nothing else
+        # does: the check does not see it
+        with h5py.File(path, "r") as f:
+            assert np.all(f[f[name][()]][()] == _FOREIGN)
+            check_hdf5_self_contained(f)
 
     path = tmp_path / "measurement.h5"
     with h5py.File(path, "w") as f:
         f["heights"] = np.zeros((4, 4))
         f["heights"].attrs["link"] = hide(f)
+    assert_hidden(path)
     reader = H5Reader(str(path))
     for channel in reader.channels:
         heights = reader.topography(channel_index=channel.index,
@@ -351,6 +487,7 @@ def test_readers_do_not_follow_references(tmp_path, file_format_examples):
         f["c"].attrs["MATLAB_class"] = np.bytes_("cell")
 
     _mat73(path, fill)
+    assert_hidden(path, "c")
     reader = MatReader(str(path))
     for channel in reader.channels:
         heights = reader.topography(channel_index=channel.index,
@@ -360,6 +497,7 @@ def test_readers_do_not_follow_references(tmp_path, file_format_examples):
     path, name = _datx(tmp_path, file_format_examples)
     with h5py.File(path, "r+") as f:
         f["Data/Surface"][name].attrs["link"] = hide(f)
+    assert_hidden(path)
     assert not np.any(_read(DATXReader, path, False, physical_sizes=None)
                       == _FOREIGN)
 
