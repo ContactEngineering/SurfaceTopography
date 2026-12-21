@@ -449,19 +449,29 @@ def test_readers_do_not_follow_references(tmp_path, file_format_examples):
     raw = _foreign_raw(tmp_path, 16)
 
     def hide(f, name="hidden"):
-        # An anonymous dataset with external storage, referenced from an
-        # attribute and from a reference dataset
-        anonymous = f.create_dataset(
-            None, shape=(4, 4), dtype="f8",
+        # A dataset with external storage in an anonymous group, which a
+        # link to itself keeps in the file without any path from the root;
+        # referenced from an attribute and from a reference dataset
+        group = h5py.Group(h5py.h5g.create(f.id, None))
+        group["self"] = group
+        hidden = group.create_dataset(
+            "heights", shape=(4, 4), dtype="f8",
             external=[(str(raw), 0, h5py.h5f.UNLIMITED)])
-        f.create_dataset(name, data=anonymous.ref,
-                         dtype=h5py.ref_dtype)
-        return anonymous.ref
+        f.create_dataset(name, data=hidden.ref, dtype=h5py.ref_dtype)
+        return hidden.ref
+
+    def assert_hidden(path, name="hidden"):
+        # The reference leads to the other file's data, and nothing else
+        # does: the check does not see it
+        with h5py.File(path, "r") as f:
+            assert np.all(f[f[name][()]][()] == _FOREIGN)
+            check_hdf5_self_contained(f)
 
     path = tmp_path / "measurement.h5"
     with h5py.File(path, "w") as f:
         f["heights"] = np.zeros((4, 4))
         f["heights"].attrs["link"] = hide(f)
+    assert_hidden(path)
     reader = H5Reader(str(path))
     for channel in reader.channels:
         heights = reader.topography(channel_index=channel.index,
@@ -477,6 +487,7 @@ def test_readers_do_not_follow_references(tmp_path, file_format_examples):
         f["c"].attrs["MATLAB_class"] = np.bytes_("cell")
 
     _mat73(path, fill)
+    assert_hidden(path, "c")
     reader = MatReader(str(path))
     for channel in reader.channels:
         heights = reader.topography(channel_index=channel.index,
@@ -486,6 +497,7 @@ def test_readers_do_not_follow_references(tmp_path, file_format_examples):
     path, name = _datx(tmp_path, file_format_examples)
     with h5py.File(path, "r+") as f:
         f["Data/Surface"][name].attrs["link"] = hide(f)
+    assert_hidden(path)
     assert not np.any(_read(DATXReader, path, False, physical_sizes=None)
                       == _FOREIGN)
 
