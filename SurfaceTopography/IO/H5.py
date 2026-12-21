@@ -25,7 +25,7 @@
 
 
 from ..UniformLineScanAndTopography import Topography
-from .common import OpenFromAny, check_hdf5_size
+from .common import OpenFromAny, check_hdf5_self_contained, check_hdf5_size
 from .Reader import ChannelInfo, MagicMatch, ReaderBase
 
 
@@ -66,6 +66,11 @@ The original contact mechanics challenge data can be downloaded
         import h5py
 
         self._h5 = h5py.File(fobj, 'r')
+        try:
+            check_hdf5_self_contained(self._h5)
+        except Exception:
+            self._h5.close()
+            raise
         self._channels = []
         channel_index = 0
 

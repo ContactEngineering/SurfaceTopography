@@ -42,6 +42,85 @@ def stream_size(fobj):
     return size
 
 
+# Limits on the structure of an HDF5 file the readers accept. Instrument
+# files nest a few levels deep and hold at most thousands of objects.
+HDF5_MAX_DEPTH = 64
+HDF5_MAX_OBJECTS = 100_000
+
+
+def check_hdf5_self_contained(h5, max_depth=HDF5_MAX_DEPTH,
+                              max_objects=HDF5_MAX_OBJECTS):
+    """
+    Raise `UnsupportedFormatFeature` if an open HDF5 file takes data from
+    another file: through an external link (or any link other than a hard
+    or soft link), a dataset with external raw storage or a virtual
+    dataset. HDF5 resolves these by opening the other file, so reading such
+    a file would read other files of the machine it is parsed on.
+
+    Files with groups nested deeper than `max_depth` or with more than
+    `max_objects` links are refused as well: HDF5's own traversals recurse
+    and would exhaust the stack or take quadratic time on them. The walk
+    here iterates one group at a time, visits every object once and builds
+    no high-level objects. Call this right after opening the file, before
+    reading or traversing anything else.
+
+    Datasets reachable only through object references are not visited; no
+    reader follows references.
+    """
+    import h5py
+
+    from ..Exceptions import UnsupportedFormatFeature
+
+    def refuse(path, what):
+        raise UnsupportedFormatFeature(
+            f"HDF5 object `{path}` {what}; this is not supported."
+        )
+
+    root = h5.id
+    visited = {h5py.h5o.get_info(root).addr}
+    stack = [(root, "", 0)]
+    nb_objects = 0
+    while stack:
+        group, path, depth = stack.pop()
+        for name in group:
+            nb_objects += 1
+            if nb_objects > max_objects:
+                raise UnsupportedFormatFeature(
+                    f"The HDF5 file holds more than {max_objects} objects; "
+                    f"this is not supported."
+                )
+            child_path = f"{path}/{name.decode(errors='replace')}"
+            link_type = group.links.get_info(name).type
+            if link_type == h5py.h5l.TYPE_SOFT:
+                # Names an object of this file by path; it is checked where
+                # it is hard-linked
+                continue
+            if link_type != h5py.h5l.TYPE_HARD:
+                refuse(child_path, "is an external or user-defined link, "
+                                   "which can lead to another file")
+            child = h5py.h5o.open(group, name)
+            address = h5py.h5o.get_info(child).addr
+            if address in visited:
+                continue
+            visited.add(address)
+            object_type = h5py.h5i.get_type(child)
+            if object_type == h5py.h5i.GROUP:
+                if depth + 1 > max_depth:
+                    raise UnsupportedFormatFeature(
+                        f"The HDF5 file nests groups more than {max_depth} "
+                        f"levels deep; this is not supported."
+                    )
+                stack.append((child, child_path, depth + 1))
+            elif object_type == h5py.h5i.DATASET:
+                plist = child.get_create_plist()
+                if plist.get_external_count() > 0:
+                    refuse(child_path, "stores its data in another file "
+                                       "(external storage)")
+                if plist.get_layout() == h5py.h5d.VIRTUAL:
+                    refuse(child_path, "maps data from another file "
+                                       "(virtual dataset)")
+
+
 def check_stream_size(fobj, expected_size, size=None):
     """
     Raise `CorruptFile` if the stream is shorter than `expected_size` bytes,

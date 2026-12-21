@@ -31,7 +31,7 @@ import scipy
 
 from ..Exceptions import CorruptFile, FileFormatMismatch
 from ..UniformLineScanAndTopography import Topography
-from .common import OpenFromAny, check_hdf5_size, check_stream_size, stream_size
+from .common import OpenFromAny, check_hdf5_self_contained, check_hdf5_size, check_stream_size, stream_size
 from .Reader import ChannelInfo, MagicMatch, ReaderBase
 
 # MATLAB classes that hold numerical data that can be interpreted as heights.
@@ -214,6 +214,7 @@ sizes. These need to be manually provided by the user.
         except OSError:
             raise FileFormatMismatch("MAT-file 7.3 does not contain HDF5 data.")
         with h5:
+            check_hdf5_self_contained(h5)
             for name, node in h5.items():
                 if not isinstance(node, h5py.Dataset):
                     # Structures and sparse matrices are stored as groups
@@ -252,6 +253,8 @@ sizes. These need to be manually provided by the user.
                 import h5py
 
                 with h5py.File(f, 'r') as h5:
+                    # The file is opened anew; check it again
+                    check_hdf5_self_contained(h5)
                     # Transpose from column-major storage to MATLAB shape
                     heights = np.asarray(h5[name][...]).T
             else:
