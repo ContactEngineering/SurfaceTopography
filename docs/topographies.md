@@ -413,6 +413,8 @@ Defined in `SurfaceTopography.Exceptions`:
 | `FileFormatMismatch` | the reader cannot interpret the file at all |
 | `UnsupportedFormatFeature` | the format is correct but uses a feature that is not implemented |
 | `CorruptFile` | the format matches but the content is inconsistent |
+| `DecompressionLimitExceeded` | a file decompresses, or declares that it decompresses, to more than a [limit](reading.md#limits) allows; a `CorruptFile` that format detection reports instead of trying other readers |
+| `UnsupportedCompressionMethod` | a ZIP archive member is compressed with a method that is not read (see [limits](reading.md#limits)); an `UnsupportedFormatFeature` that format detection reports instead of trying other readers |
 | `UnsupportedSchema` | a [format description](format-description-contract.md) cannot be executed |
 | `MetadataAlreadyFixedByFile` | a metadata argument (e.g. `physical_sizes`) is passed although the file defines it |
 
