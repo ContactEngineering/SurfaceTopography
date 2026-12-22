@@ -22,7 +22,7 @@
 # SOFTWARE.
 
 """
-Limits on what a measurement file may decompress to.
+Limits on what reading a measurement file may cost.
 
 A small file can decompress to gigabytes. Archives opened with `open_zip` are
 checked before anything is decompressed, against the uncompressed sizes they
@@ -30,10 +30,13 @@ declare, and every member stream decompresses in bounded pieces and counts
 what it decompresses against a budget per archive. Compressed streams inside
 files (`zstd_stream`, `zlib_decompress`) stop at a limit of their own. A file
 over a limit fails with `DecompressionLimitExceeded` instead of exhausting
-memory.
+memory. HDF5 files are walked (`SurfaceTopography.IO.common.visit_hdf5`)
+to a limited depth and number of links; a file beyond them fails with
+`UnsupportedFormatFeature`.
 
 Each setting has a default and can be set with an environment variable, read
-each time an archive is opened or a compressed stream decompressed:
+each time an archive is opened, a compressed stream decompressed or an HDF5
+file walked:
 
 ``SURFACETOPOGRAPHY_MAX_MEMBER_SIZE``
     Largest uncompressed size an archive member may declare, in bytes.
@@ -50,6 +53,11 @@ each time an archive is opened or a compressed stream decompressed:
     Set to ``1`` to read archive members compressed with bzip2 or LZMA.
     Some Python versions decompress such members whole, whatever is read
     from them, which no limit here can bound. (Default: ``0``)
+``SURFACETOPOGRAPHY_HDF5_MAX_DEPTH``
+    Deepest an HDF5 file may nest groups below its root. (Default: 64)
+``SURFACETOPOGRAPHY_HDF5_MAX_OBJECTS``
+    Most links the groups of an HDF5 file may hold together.
+    (Default: 100000)
 
 The defaults only stop files that no reader could hold in memory; a server
 should set the sizes to what its workers can hold. A setting that is not a
@@ -77,6 +85,8 @@ _GiB = 1024**3
 DEFAULT_MAX_MEMBER_SIZE = 5 * _GiB
 DEFAULT_MAX_ARCHIVE_SIZE = 5 * _GiB
 DEFAULT_MAX_DECOMPRESSED_SIZE = 5 * _GiB
+DEFAULT_HDF5_MAX_DEPTH = 64
+DEFAULT_HDF5_MAX_OBJECTS = 100_000
 
 # Most a member stream asks zipfile to decompress at a time
 CHUNK_SIZE = 1024**2
@@ -124,6 +134,16 @@ def max_archive_size():
 def max_decompressed_size():
     """Most a compressed stream inside a file may decompress to, in bytes."""
     return _setting("MAX_DECOMPRESSED_SIZE", DEFAULT_MAX_DECOMPRESSED_SIZE)
+
+
+def hdf5_max_depth():
+    """Deepest an HDF5 file may nest groups below its root."""
+    return _setting("HDF5_MAX_DEPTH", DEFAULT_HDF5_MAX_DEPTH)
+
+
+def hdf5_max_objects():
+    """Most links the groups of an HDF5 file may hold together."""
+    return _setting("HDF5_MAX_OBJECTS", DEFAULT_HDF5_MAX_OBJECTS)
 
 
 def allowed_zip_methods():

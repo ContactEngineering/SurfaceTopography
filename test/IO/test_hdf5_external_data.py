@@ -34,6 +34,7 @@ import os
 import random
 import shutil
 import time
+import tracemalloc
 
 import h5py
 import numpy as np
@@ -43,6 +44,7 @@ from NuMPI.Testing.Fixtures import serial_only
 from SurfaceTopography.Exceptions import CannotDetectFileFormat, UnsupportedFormatFeature
 from SurfaceTopography.IO import DATXReader, H5Reader, MatReader, open_topography
 from SurfaceTopography.IO.common import HDF5_MAX_DEPTH, check_hdf5_self_contained, visit_hdf5
+from SurfaceTopography.IO.limits import LimitSettingError
 
 pytestmark = serial_only
 
@@ -428,6 +430,67 @@ def test_visit_hdf5_limits_depth_and_number_of_objects(tmp_path):
             visit_hdf5(f, lambda name, obj: None, max_depth=9)
         with pytest.raises(UnsupportedFormatFeature, match="objects"):
             visit_hdf5(f, lambda name, obj: None, max_objects=15)
+
+
+# The chain of `_aliased_chain(path, 10)` is 10 groups deep, and the file
+# holds 21 links: "g" and the 10 aliases in the root, "g" in nine groups of
+# the chain and "heights" in the last
+@pytest.mark.parametrize("variable, size, refusal", [
+    ("SURFACETOPOGRAPHY_HDF5_MAX_DEPTH", 10, "deep"),
+    ("SURFACETOPOGRAPHY_HDF5_MAX_OBJECTS", 21, "objects"),
+])
+@pytest.mark.parametrize("walk", [
+    lambda f: visit_hdf5(f, lambda name, obj: None),
+    check_hdf5_self_contained,
+], ids=["visit_hdf5", "check_hdf5_self_contained"])
+def test_limits_from_environment_variables(tmp_path, monkeypatch, variable,
+                                           size, refusal, walk):
+    # Without arguments, the limits are set by the environment variables:
+    # a file of exactly the limit's size is read, one just over it refused
+    _aliased_chain(tmp_path / "aliased.h5", 10)
+    with h5py.File(tmp_path / "aliased.h5", "r") as f:
+        monkeypatch.setenv(variable, str(size))
+        walk(f)
+        monkeypatch.setenv(variable, str(size - 1))
+        with pytest.raises(UnsupportedFormatFeature, match=refusal):
+            walk(f)
+
+
+@pytest.mark.parametrize("variable", ["SURFACETOPOGRAPHY_HDF5_MAX_DEPTH",
+                                      "SURFACETOPOGRAPHY_HDF5_MAX_OBJECTS"])
+def test_invalid_limit_settings(file_format_examples, monkeypatch, variable):
+    # An invalid setting is reported, not taken for a file that cannot be
+    # read
+    monkeypatch.setenv(variable, "64 levels")
+    with pytest.raises(LimitSettingError, match=variable):
+        open_topography(
+            os.path.join(file_format_examples, "multiple_data_sets.h5"))
+
+
+def test_walk_counts_links_before_descending(tmp_path):
+    # A chain of 63 groups, each with 500 links: the walk descends first
+    # ("0next" sorts first), so the names of every group on the chain wait
+    # to be visited. They count towards the limit when they are read, so
+    # no more than about the limit of them is held at once, not 63 times
+    # as many
+    path = tmp_path / "wide.h5"
+    with h5py.File(path, "w") as f:
+        f["data"] = np.zeros(1)
+        group = f
+        for _ in range(63):
+            for i in range(500):
+                group[f"d{i:04d}"] = f["data"]
+            group = group.create_group("0next")
+    with h5py.File(path, "r") as f:
+        tracemalloc.start()
+        try:
+            with pytest.raises(UnsupportedFormatFeature, match="objects"):
+                visit_hdf5(f, lambda name, obj: None, max_objects=1000)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+    # About 50 kB; 1.5 MB when every group on the path held its names
+    assert peak < 256 * 1024
 
 
 def test_check_accepts_soft_links_and_cycles(tmp_path):

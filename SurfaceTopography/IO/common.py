@@ -27,6 +27,13 @@ import io
 import pyexpat
 import zipfile
 
+from .limits import (
+    DEFAULT_HDF5_MAX_DEPTH,
+    DEFAULT_HDF5_MAX_OBJECTS,
+    hdf5_max_depth,
+    hdf5_max_objects,
+)
+
 ###
 
 CHANNEL_NAME_INFO_KEY = 'channel_name'
@@ -130,10 +137,38 @@ def stream_size(fobj):
     return size
 
 
-# Limits on the structure of an HDF5 file the readers accept. Instrument
+# Default limits on the structure of an HDF5 file the readers accept, set
+# with environment variables (see `SurfaceTopography.IO.limits`). Instrument
 # files nest a few levels deep and hold at most thousands of objects.
-HDF5_MAX_DEPTH = 64
-HDF5_MAX_OBJECTS = 100_000
+HDF5_MAX_DEPTH = DEFAULT_HDF5_MAX_DEPTH
+HDF5_MAX_OBJECTS = DEFAULT_HDF5_MAX_OBJECTS
+
+
+def _hdf5_link_names(group_id, nb_counted, max_objects):
+    """
+    The names of the links of the HDF5 group `group_id` (a low-level
+    `GroupID`), in increasing order. Raises `UnsupportedFormatFeature` if
+    they and the `nb_counted` links before them number more than
+    `max_objects`; reading stops as soon as they do.
+    """
+    import h5py
+
+    from ..Exceptions import UnsupportedFormatFeature
+
+    names = []
+
+    def collect(name):
+        names.append(name)
+        return True if nb_counted + len(names) > max_objects else None
+
+    group_id.links.iterate(collect, idx_type=h5py.h5.INDEX_NAME,
+                           order=h5py.h5.ITER_INC)
+    if nb_counted + len(names) > max_objects:
+        raise UnsupportedFormatFeature(
+            f"The HDF5 file holds more than {max_objects} objects; "
+            f"this is not supported."
+        )
+    return names
 
 
 def _walk_hdf5(group, max_depth, max_objects):
@@ -152,30 +187,25 @@ def _walk_hdf5(group, max_depth, max_objects):
     `group` as bytes. Soft, external and user-defined links are yielded
     with `object_id` and `object_type` None and not followed.
 
-    Raises `UnsupportedFormatFeature` when a group lies deeper than
-    `max_depth` below `group`, or when the walk meets more than
-    `max_objects` links. The depth limit applies to the path the walk
-    takes, which is the path HDF5's traversal takes.
+    A limit that is None is the one set by its environment variable (see
+    `SurfaceTopography.IO.limits`). Raises `UnsupportedFormatFeature` when
+    a group lies deeper than
+    `max_depth` below `group`, or when the groups it enters hold more than
+    `max_objects` links. Links count as their group's names are read,
+    before any of them is visited, so that the names waiting in the groups
+    on the walk's path never number more than `max_objects`. The depth
+    limit applies to the path the walk takes, which is the path HDF5's
+    traversal takes.
     """
     import h5py
 
     from ..Exceptions import UnsupportedFormatFeature
 
+    if max_depth is None:
+        max_depth = hdf5_max_depth()
+    if max_objects is None:
+        max_objects = hdf5_max_objects()
     nb_links = 0
-
-    def link_names(group_id):
-        # The names of the links of a group, in increasing order; no more
-        # than are left before the limit on the number of links is exceeded
-        names = []
-        nb_left = max_objects - nb_links
-
-        def collect(name):
-            names.append(name)
-            return True if len(names) > nb_left else None
-
-        group_id.links.iterate(collect, idx_type=h5py.h5.INDEX_NAME,
-                               order=h5py.h5.ITER_INC)
-        return names
 
     # Objects with more than one hard link that were yielded, and groups
     # that were entered
@@ -185,19 +215,15 @@ def _walk_hdf5(group, max_depth, max_objects):
     entered.add(info.addr)
     if info.rc > 1:
         yielded.add(info.addr)
-    stack = [(group, b"", 0, iter(link_names(group)))]
+    names = _hdf5_link_names(group, nb_links, max_objects)
+    nb_links += len(names)
+    stack = [(group, b"", 0, iter(names))]
     while stack:
         parent, prefix, depth, names = stack[-1]
         link_name = next(names, None)
         if link_name is None:
             stack.pop()
             continue
-        nb_links += 1
-        if nb_links > max_objects:
-            raise UnsupportedFormatFeature(
-                f"The HDF5 file holds more than {max_objects} objects; "
-                f"this is not supported."
-            )
         name = prefix + link_name
         link_type = parent.links.get_info(link_name).type
         if link_type != h5py.h5l.TYPE_HARD:
@@ -219,8 +245,9 @@ def _walk_hdf5(group, max_depth, max_objects):
         if object_type == h5py.h5i.GROUP and info.addr not in entered:
             if info.rc > 1:
                 entered.add(info.addr)
-            stack.append((child, name + b"/", depth + 1,
-                          iter(link_names(child))))
+            names = _hdf5_link_names(child, nb_links, max_objects)
+            nb_links += len(names)
+            stack.append((child, name + b"/", depth + 1, iter(names)))
 
 
 def _decode_hdf5_name(name):
@@ -231,8 +258,7 @@ def _decode_hdf5_name(name):
         return name
 
 
-def visit_hdf5(group, func, max_depth=HDF5_MAX_DEPTH,
-               max_objects=HDF5_MAX_OBJECTS):
+def visit_hdf5(group, func, max_depth=None, max_objects=None):
     """
     Call `func(name, object)` for every object below the h5py group
     `group`, like `group.visititems(func)`: in the same order, with the
@@ -240,7 +266,9 @@ def visit_hdf5(group, func, max_depth=HDF5_MAX_DEPTH,
 
     Unlike `visititems`, this does not recurse, and raises
     `UnsupportedFormatFeature` for groups nested deeper than `max_depth` or
-    more than `max_objects` links (see `check_hdf5_self_contained`).
+    more than `max_objects` links (see `check_hdf5_self_contained`); a
+    limit that is None is the one set by its environment variable (see
+    `SurfaceTopography.IO.limits`).
     HDF5's own traversal recurses once per level of nesting, and runs out
     of stack on deeply nested files.
     """
@@ -259,8 +287,7 @@ def visit_hdf5(group, func, max_depth=HDF5_MAX_DEPTH,
     return None
 
 
-def check_hdf5_self_contained(h5, max_depth=HDF5_MAX_DEPTH,
-                              max_objects=HDF5_MAX_OBJECTS):
+def check_hdf5_self_contained(h5, max_depth=None, max_objects=None):
     """
     Raise `UnsupportedFormatFeature` if an open HDF5 file takes data from
     another file: through an external link (or any link other than a hard
@@ -270,8 +297,9 @@ def check_hdf5_self_contained(h5, max_depth=HDF5_MAX_DEPTH,
 
     Files with groups nested deeper than `max_depth` or with more than
     `max_objects` links are refused as well: HDF5's own traversals recurse
-    and would exhaust the stack or take quadratic time on them. The walk
-    here visits objects in the same order as `visit_hdf5`, which readers
+    and would exhaust the stack or take quadratic time on them. A limit
+    that is None is the one set by its environment variable (see
+    `SurfaceTopography.IO.limits`). The walk here visits objects in the same order as `visit_hdf5`, which readers
     use instead of `visititems`, so that the depth checked here is the
     depth they reach. It does not recurse, visits every object once and
     builds no high-level objects. Call this right after opening the file,

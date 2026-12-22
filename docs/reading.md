@@ -76,6 +76,42 @@ reader = open_topography("opd-1.opd", format="opd")
 Specifying `format` skips detection, which is faster and avoids ambiguities
 between formats that share a container (ZIP, TIFF, HDF5, plain text).
 
+### Limits
+
+The readers limit what reading a file may cost, so that a small file cannot
+make them decompress gigabytes or walk a structure without end:
+
+- ZIP archives are checked against the uncompressed sizes they declare
+  before anything is decompressed, and their members are decompressed in
+  bounded pieces, counted against a budget per archive. Only members that
+  are stored or compressed with deflate are read.
+- Compressed streams inside files (zstd or zlib, e.g. in ZON or MNT files)
+  stop at a limit of their own.
+- HDF5 files are walked to a limited depth and number of links.
+
+A file over a limit raises `DecompressionLimitExceeded`; an archive member
+compressed otherwise raises `UnsupportedCompressionMethod`; an HDF5 file
+beyond its limits raises `UnsupportedFormatFeature`. Format detection
+reports the first two instead of trying other readers, since they concern
+the file whatever its format.
+
+The limits are set with environment variables, read each time a file is
+opened:
+
+| Variable | Limit | Default |
+|-|-|-|
+| `SURFACETOPOGRAPHY_MAX_MEMBER_SIZE` | uncompressed size an archive member may declare, in bytes | 5 GiB |
+| `SURFACETOPOGRAPHY_MAX_ARCHIVE_SIZE` | uncompressed size all members of an archive may declare together, and the most that may be decompressed from one opened archive, in bytes | 5 GiB |
+| `SURFACETOPOGRAPHY_MAX_DECOMPRESSED_SIZE` | size a compressed stream inside a file may decompress to, in bytes | 5 GiB |
+| `SURFACETOPOGRAPHY_ALLOW_ZIP_BZIP2_LZMA` | `1` reads archive members compressed with bzip2 or LZMA, which some Python versions decompress whole | `0` |
+| `SURFACETOPOGRAPHY_HDF5_MAX_DEPTH` | depth to which an HDF5 file may nest groups | 64 |
+| `SURFACETOPOGRAPHY_HDF5_MAX_OBJECTS` | number of links the groups of an HDF5 file may hold together | 100000 |
+
+A value that is not a non-negative integer raises `LimitSettingError` (from
+`SurfaceTopography.IO.limits`). The defaults only stop files that no reader
+could hold in memory; a server that reads files from untrusted sources
+should set the sizes to what its workers can hold.
+
 ## Channels
 
 A file contains one or more channels, e.g. height, phase and amplitude images
