@@ -18,6 +18,36 @@ Change log for SurfaceTopography
 
 <!-- towncrier release notes start -->
 
+v1.32.0 (22Dec26)
+-----------------
+
+- ENH: The depth and number of links of HDF5 files that are read can be set like the
+  decompression limits, and are documented with them
+- BUG: `SurfaceContainer.scale_dependent_statistical_property` with `reliable=False` no
+  longer applies the reliability cutoff of the individual topographies
+- PERF: `scale_dependent_statistical_property` computes the derivatives one scale at a time;
+  its memory no longer grows with the number of scales (5x less for 39 scales)
+- SEC: Readers refuse files that declare sizes or counts the file cannot back up, instead
+  of exhausting memory or looping (declarative readers, XYZ, OPDx, EZD, MNT, NMM)
+- SEC: Readers refuse files that decompress, or declare that they decompress, to more than
+  configurable limits (ZIP archives, zstd and zlib streams), instead of exhausting memory
+- SEC: ZIP archive members compressed with bzip2 or LZMA are refused unless a setting allows
+  them, as some Python versions decompress such members whole
+- SEC: The H5, DATX and MATLAB 7.3 readers refuse files that take data from other files
+  (external links, external storage, virtual datasets) instead of reading those files
+- SEC: Format detection with a communicator of several processes reports files refused by
+  the decompression limits, instead of failing to detect their format
+- SEC: Mitutoyo xlsx workbooks are held to the ZIP decompression limits before openpyxl
+  reads them
+- SEC: XML with a document type declaration (DTD) is refused with ForbiddenXMLFeature, which
+  format detection reports instead of an unknown file format
+- SEC: Reading HDF5 files counts links towards the limit as their groups are read, so deep
+  files with wide groups no longer hold millions of names in memory
+- SEC: HDF5 files are traversed without recursing, within the depth limit, so groups also
+  linked from the root no longer crash the H5 and DATX readers
+- CI: Tagging a release creates its page on GitHub from the version's section of the
+  changelog
+
 v1.31.0 (13Dec26)
 -----------------
 
