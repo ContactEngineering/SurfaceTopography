@@ -48,7 +48,27 @@ format_to_scipy_version = {"NETCDF3_CLASSIC": 1, "NETCDF3_64BIT_OFFSET": 2}
 
 # we subclass the netcdf_file class such that it
 # is not closed by garbage collector in case of file streams
+#: Number of values written to a NetCDF variable at a time
+_WRITE_BLOCK_SIZE = 2**20
+
+#: What `_SpecialNetCDFFile` uses of scipy's `netcdf_file` that is not part of
+#: its interface
+_SCIPY_INTERNALS = ("_pack_begin", "_write_var_padding")
+
+
 class _SpecialNetCDFFile(netcdf_file):
+    """
+    `scipy.io.netcdf_file` that does not close a stream it was given, and
+    that can write a variable from an array without holding the data twice.
+
+    scipy keeps the data of every variable in an array of the file's byte
+    order and converts that to bytes as a whole when the file is written:
+    for a variable assigned from an array, three copies of the data exist at
+    that moment. `write_streamed` assigns nothing; the variable is converted
+    and written block by block when the file is written (`_write_var_data`).
+    The file is the same, byte for byte.
+    """
+
     def close(self):
         if self.filename != "None":
             super().close()
@@ -58,6 +78,69 @@ class _SpecialNetCDFFile(netcdf_file):
         # in case of file streams
 
     __del__ = close
+
+    def write_streamed(self, name, data):
+        """
+        Have the variable `name` take its values from the array `data`,
+        which must not change before the file is closed. Stands in for
+        `variable[...] = data`.
+        """
+        var = self.variables[name]
+        if len(data) == 0:
+            var[...] = data
+            return
+        # The first row is assigned the usual way: with `maskandscale` this
+        # records the missing value in the attributes of the variable
+        var[0:1] = data[0:1]
+        if var.isrec or not all(hasattr(self, attr) for attr in _SCIPY_INTERNALS):
+            # Not as this class knows scipy to write a variable
+            self._assign(var, data)
+            return
+        # Through `__dict__`: an attribute set on a `netcdf_file` becomes an
+        # attribute of the NetCDF file
+        self.__dict__.setdefault("_streamed", {})[name] = data
+
+    @staticmethod
+    def _assign(var, data):
+        """`var[...] = data` in blocks, which spares the copies of the
+        conversion at full size (but not scipy's own of the variable)"""
+        for rows in _blocks(data):
+            var[rows] = data[rows]
+
+    def _write_var_data(self, name):
+        data = self.__dict__.get("_streamed", {}).get(name)
+        if data is None:
+            return super()._write_var_data(name)
+        var = self.variables[name]
+        if not all(hasattr(var, attr) for attr in ("_begin", "_vsize")):
+            # Not as this class knows scipy to write a variable
+            self._assign(var, data)
+            return super()._write_var_data(name)
+
+        # Set begin in file header (as `netcdf_file._write_var_data` does)
+        begin = self.fp.tell()
+        self.fp.seek(var._begin)
+        self._pack_begin(begin)
+        self.fp.seek(begin)
+
+        # Convert and write the data block by block
+        for rows in _blocks(data):
+            block = data[rows]
+            if var.maskandscale:
+                # As `netcdf_variable.__setitem__` converts what it is assigned
+                block = (block - var._attributes.get("add_offset", 0.0)) / var._attributes.get(
+                    "scale_factor", 1.0
+                )
+                block = np.ma.asarray(block).filled(var._attributes["_FillValue"])
+            self.fp.write(np.ascontiguousarray(block, dtype=var.data.dtype).tobytes())
+        self._write_var_padding(var, var._vsize - var.data.size * var.data.itemsize)
+
+
+def _blocks(data):
+    """Slices that split the first axis of `data` into blocks of about
+    `_WRITE_BLOCK_SIZE` values"""
+    rows = max(1, _WRITE_BLOCK_SIZE // max(1, data[0].size))
+    return [slice(i, i + rows) for i in range(0, len(data), rows)]
 
 
 # Sizes of the NetCDF 3 data types byte, char, short, int, float, double
@@ -598,9 +681,15 @@ def write_nc_uniform(topography, fobj, format="NETCDF3_64BIT_OFFSET"):
             if mask_var is not None:
                 mask_var[topography.subdomain_slices] = np.ma.getmask(h)
         else:
-            heights_var[...] = h
-            if mask_var is not None:
-                mask_var[...] = np.ma.getmask(h)
+            if isinstance(nc, _SpecialNetCDFFile):
+                # Written from `h` as the file is closed, without a copy
+                nc.write_streamed("heights", h)
+                if mask_var is not None:
+                    nc.write_streamed("mask", np.ma.getmaskarray(h))
+            else:
+                heights_var[...] = h
+                if mask_var is not None:
+                    mask_var[...] = np.ma.getmask(h)
         if topography.unit is not None:
             heights_var.unit = mangle_length_unit_ascii(topography.unit)
 
