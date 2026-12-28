@@ -1,1 +1,1 @@
-`to_zarr_pyramid` takes `detrend_mode`, to record how a topography that owns its heights (squeezed, or read from a file) was detrended; `write_zarr_pyramid` takes `data_scale_factor`, applied while the data is converted
+`to_zarr_pyramid` takes `detrend_mode`, to record how a topography that owns its heights was detrended
