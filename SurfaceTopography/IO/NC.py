@@ -536,22 +536,31 @@ def write_nc_uniform(topography, fobj, format=None):
         if y_var is not None:
             y_var.write(np.arange(ny) / ny * sy if root else None)
 
+        # Block by block: filling the undefined points and the conversion to
+        # the byte order of the file then need the memory of a block, not of
+        # the heights of the process
         h = topography.heights()
+        blocks = _blocks(h)
+        nb_blocks = len(blocks)
         if decomposed:
-            # Writes are collective: one per process and variable
-            location = topography.subdomain_locations
-            if mask_var is not None:
-                mask_var.write(np.ma.getmaskarray(h), location)
-            heights_var.write(np.ma.filled(h, _FILL_VALUE), location)
+            # Writes are collective, so every process makes as many as the
+            # one with the most blocks; those that have run out write nothing
+            location = tuple(topography.subdomain_locations)
+            nb_blocks = communicator.allreduce(nb_blocks, op=MPI.MAX)
         else:
-            # Block by block: the conversion to the byte order of the file
-            # then needs the memory of a block
-            rest = (0,) * (h.ndim - 1)
-            if mask_var is not None:
-                for rows in _blocks(h):
-                    mask_var.write(np.ma.getmaskarray(h[rows]), (rows.start,) + rest)
-            for rows in _blocks(h):
-                heights_var.write(np.ma.filled(h[rows], _FILL_VALUE), (rows.start,) + rest)
+            location = (0,) * h.ndim
+
+        def write(var, get):
+            for i in range(nb_blocks):
+                if i < len(blocks):
+                    rows = blocks[i]
+                    var.write(get(h[rows]), (location[0] + rows.start,) + location[1:])
+                else:
+                    var.write(None)
+
+        if mask_var is not None:
+            write(mask_var, np.ma.getmaskarray)
+        write(heights_var, lambda block: np.ma.filled(block, _FILL_VALUE))
 
 
 def write_nc_nonuniform(line_scan, fobj, format=None):

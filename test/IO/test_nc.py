@@ -478,3 +478,38 @@ def test_write_and_read_do_not_copy_the_heights(tmp_path):
     # The heights themselves, and nothing else of their size
     assert peak < 1.2 * heights.nbytes, f"peak of {peak / heights.nbytes:.1f} times the data"
     np.testing.assert_array_equal(read.heights(), heights)
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_parallel_write_in_blocks(comm, masked, monkeypatch):
+    """The processes write block by block, also when they hold different
+    numbers of blocks"""
+    from SurfaceTopography.IO import NC
+
+    # Two rows per block
+    nx, ny = 11, 4
+    monkeypatch.setattr(NC, "_WRITE_BLOCK_SIZE", 2 * ny)
+    heights = np.arange(nx * ny, dtype=float).reshape(nx, ny)
+    if masked:
+        heights = np.ma.masked_array(heights, mask=np.zeros((nx, ny), dtype=bool))
+        heights[1, 2] = np.ma.masked
+        heights[nx - 1, 0] = np.ma.masked
+    # Unequal slabs along x: the first process has the remainder, too
+    n = nx // comm.size
+    start = 0 if comm.rank == 0 else n * comm.rank + nx % comm.size
+    stop = n * (comm.rank + 1) + nx % comm.size
+    dt = Topography(heights, (1.0, 2.0), unit="nm").domain_decompose(
+        (start, 0), (stop - start, ny), communicator=comm)
+    fn = f"parallel_blocks_{comm.size}_{masked}.nc"
+    try:
+        dt.to_netcdf(fn)
+        comm.Barrier()
+        if comm.rank == 0:
+            t2 = read_topography(fn)
+            assert t2.has_undefined_data == masked
+            np.testing.assert_array_equal(np.ma.getmaskarray(t2.heights()), np.ma.getmaskarray(heights))
+            np.testing.assert_array_equal(np.ma.filled(t2.heights(), 0.0), np.ma.filled(heights, 0.0))
+        comm.Barrier()
+    finally:
+        if comm.rank == 0 and os.path.exists(fn):
+            os.remove(fn)
