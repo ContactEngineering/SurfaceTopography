@@ -78,37 +78,91 @@ def polyfit_line_scan(self, deg):
     return np.array(coeffs)[::-1]
 
 
+#: Number of grid points of a topography that are fitted or detrended at a time
+_BLOCK_SIZE = 2**16
+
+
+def _row_blocks(shape):
+    """
+    Slices that split the first axis of a two-dimensional array of shape
+    `shape` into blocks of about `_BLOCK_SIZE` values, at least one row each.
+    """
+    nx, ny = shape
+    rows = max(1, _BLOCK_SIZE // max(1, ny))
+    return [slice(i, min(i + rows, nx)) for i in range(0, nx, rows)]
+
+
 def _normalized_coordinates(self):
     """
     Normalized coordinates :math:`x/L_x, y/L_y` of the grid points of the
-    local subdomain, on the grid of the heights.
+    local subdomain, as two one-dimensional arrays.
     """
     if self.is_domain_decomposed:
-        grids = [(s + np.arange(n)) / N
-                 for s, n, N in zip(self.subdomain_locations, self.nb_subdomain_grid_pts, self.nb_grid_pts)]
+        return [(s + np.arange(n)) / N
+                for s, n, N in zip(self.subdomain_locations, self.nb_subdomain_grid_pts, self.nb_grid_pts)]
+    # Pipeline steps that change the grid (e.g. downsampling) report the
+    # subdomain of their parent; serial data spans the full grid
+    return [np.arange(N) / N for N in self.nb_grid_pts]
+
+
+def _design_matrix(x, y, deg, mask=None):
+    """
+    Design matrix of the polynomial of degree `deg` on the grid spanned by
+    the one-dimensional arrays `x` and `y`: one row per grid point that is
+    not masked, one column per coefficient, in the order of the coefficients.
+    """
+    x, y = np.meshgrid(x, y, indexing='ij')
+    if mask is None:
+        x, y = x.ravel(), y.ravel()
     else:
-        # Pipeline steps that change the grid (e.g. downsampling) report the
-        # subdomain of their parent; serial data spans the full grid
-        grids = [np.arange(N) / N for N in self.nb_grid_pts]
-    return np.meshgrid(*grids, indexing='ij')
+        x, y = x[~mask], y[~mask]
+    columns = [np.ones_like(x), x, y]
+    if deg == 2:
+        columns += [x * x, y * y, x * y]
+    return np.column_stack(columns)
 
 
-def _least_squares(self, location_matrix, offsets):
+def _polyfit_topography(self, deg, full_output=False):
     """
-    Least-squares coefficients for the design matrix and right-hand side of
-    the defined data points. Domain-decomposed topographies use a
-    tall-skinny QR decomposition (TSQR): every process computes the
-    triangular factor of its local rows of the augmented matrix [A, b]. The
-    stacked factors of all processes are an isometric transformation of the
-    global [A, b], so the least-squares problem of the stacked factors has
-    the same (minimum-norm) solution and the same conditioning as the
-    global problem; the normal equations would square the condition number.
+    Least-squares coefficients of the polynomial of degree `deg`.
+
+    The design matrix of all data points takes several times the memory of
+    the heights. The problem is therefore reduced block by block with a
+    tall-skinny QR decomposition (TSQR): the triangular factor of the
+    augmented matrix [A, b] of the points seen so far is stacked on the rows
+    of the next block and factorized again. Domain-decomposed topographies
+    combine the factors of all processes in the same way. The final factor is
+    an isometric transformation of the global [A, b], so its least-squares
+    problem has the same (minimum-norm) solution and the same conditioning as
+    the global problem; the normal equations would square the condition
+    number.
     """
+    heights = self.heights()
+    x, y = _normalized_coordinates(self)
+    mask = np.ma.getmask(heights)
+    mask = None if mask is np.ma.nomask else mask
+    data = np.ma.getdata(heights)
+
+    nb_coeffs = 3 if deg == 1 else 6
+    factor = np.empty((0, nb_coeffs + 1))
+    nb_points = 0
+    for rows in _row_blocks(data.shape):
+        block_mask = None if mask is None else mask[rows]
+        location_matrix = _design_matrix(x[rows], y, deg, block_mask)
+        offsets = data[rows].ravel() if mask is None else data[rows][~block_mask]
+        nb_points += len(offsets)
+        augmented = np.column_stack([location_matrix, offsets])
+        factor = np.linalg.qr(np.concatenate([factor, augmented]), mode='r')
     if self.is_domain_decomposed:
-        local_factor = np.linalg.qr(np.column_stack([location_matrix, offsets]), mode='r')
-        stacked = np.concatenate(self.communicator.allgather(local_factor))
-        return np.linalg.lstsq(stacked[:, :-1], stacked[:, -1], rcond=None)[0]
-    return np.array(np.linalg.lstsq(location_matrix, offsets, rcond=None)[0])
+        factor = np.concatenate(self.communicator.allgather(factor))
+        nb_points = sum(self.communicator.allgather(nb_points))
+    # Singular values are cut off relative to the number of data points, as
+    # `lstsq` does by default for the full design matrix
+    rcond = np.finfo(float).eps * max(nb_points, nb_coeffs)
+    coeffs = np.linalg.lstsq(factor[:, :-1], factor[:, -1], rcond=rcond)[0]
+    if full_output:
+        return coeffs, _design_matrix(x, y, deg, mask)
+    return coeffs
 
 
 def polyfit1_topography(self, full_output=False):
@@ -141,21 +195,7 @@ def polyfit1_topography(self, full_output=False):
     location_matrix : np.ndarray
         Design matrix, only returned if `full_output` is True.
     """
-    arr = self.heights()
-    x_grids = _normalized_coordinates(self)
-    if np.ma.getmask(arr) is np.ma.nomask:
-        columns = [x.reshape((-1, 1)) for x in x_grids]
-    else:
-        columns = [x[np.logical_not(arr.mask)].reshape((-1, 1))
-                   for x in x_grids]
-    # linear regression model
-    location_matrix = np.hstack([np.ones_like(columns[-1])] + columns)
-    offsets = np.ma.compressed(arr)
-    coeffs = _least_squares(self, location_matrix, offsets)
-    if full_output:
-        return coeffs, location_matrix
-    else:
-        return coeffs
+    return _polyfit_topography(self, 1, full_output=full_output)
 
 
 def polyfit2_topography(self, full_output=False):
@@ -188,26 +228,7 @@ def polyfit2_topography(self, full_output=False):
     location_matrix : np.ndarray
         Design matrix, only returned if `full_output` is True.
     """
-    arr = self.heights()
-    assert self.dim == 2
-    # Linear terms
-    x_grids = _normalized_coordinates(self)
-    # Quadratic terms
-    x, y = x_grids
-    x_grids += (x * x, y * y, x * y)
-    if np.ma.getmask(arr) is np.ma.nomask:
-        columns = [x.reshape((-1, 1)) for x in x_grids]
-    else:
-        columns = [x[np.logical_not(arr.mask)].reshape((-1, 1))
-                   for x in x_grids]
-    # linear regression model
-    location_matrix = np.hstack([np.ones_like(columns[-1])] + columns)
-    offsets = np.ma.compressed(arr)
-    coeffs = _least_squares(self, location_matrix, offsets)
-    if full_output:
-        return coeffs, location_matrix
-    else:
-        return coeffs
+    return _polyfit_topography(self, 2, full_output=full_output)
 
 
 def polyfit_topography(self, deg):
@@ -453,18 +474,41 @@ class DetrendedUniformTopography(DecoratedUniformTopography):
             else:
                 raise RuntimeError('Unknown size of coefficients tuple for line scans.')
         else:  # self.dim == 2
-            x, y = _normalized_coordinates(self)
+            if len(self._coeffs) not in {3, 6}:
+                raise RuntimeError('Unknown size of coefficients tuple for 2D topographies.')
+            return self._subtract_polynomial(self.parent_topography.heights())
+
+    def _subtract_polynomial(self, heights):
+        """
+        Two-dimensional array `heights` minus the detrending polynomial of
+        degree one or two. Computed block by block, so that nothing but the
+        result has the size of the heights.
+        """
+        x, y = _normalized_coordinates(self)
+        result = np.empty(heights.shape, dtype=np.result_type(heights.dtype, float))
+        # The mask of the result: that of the heights and, where a
+        # coefficient is masked (slopes of a map without a defined
+        # derivative), of the polynomial
+        mask = None
+        for rows in _row_blocks(heights.shape):
+            block = heights[rows]
+            bx = x[rows].reshape((-1, 1))
             if len(self._coeffs) == 3:
                 a0, a1x, a1y = self._coeffs
-                return self.parent_topography.heights() - a0 - a1x * x - a1y * y
-            elif len(self._coeffs) == 6:
-                h0, m, n, mm, nn, mn = self._coeffs
-                xx = x * x
-                yy = y * y
-                xy = x * y
-                return self.parent_topography.heights() - h0 - m * x - n * y - mm * xx - nn * yy - mn * xy
+                block = block - a0 - a1x * bx - a1y * y
             else:
-                raise RuntimeError('Unknown size of coefficients tuple for 2D topographies.')
+                h0, m, n, mm, nn, mn = self._coeffs
+                block = block - h0 - m * bx - n * y - mm * (bx * bx) - nn * (y * y) - mn * (bx * y)
+            result[rows] = np.ma.getdata(block)
+            if np.ma.getmask(block) is not np.ma.nomask:
+                if mask is None:
+                    mask = np.zeros(heights.shape, dtype=bool)
+                mask[rows] = np.ma.getmaskarray(block)
+        if np.ma.isMaskedArray(heights) or mask is not None:
+            result = np.ma.masked_array(result, mask=np.ma.nomask if mask is None else mask)
+            if np.ma.isMaskedArray(heights):
+                result.fill_value = heights.fill_value
+        return result
 
     def stringify_plane(self, fmt=lambda x: str(x)):
         """
