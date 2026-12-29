@@ -24,7 +24,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 
 """
-Tests of `lazy_heights`: the heights of a pipeline, window by window
+Tests of `heights_view`: the heights of a pipeline, window by window
 """
 
 import os
@@ -37,7 +37,7 @@ from NuMPI.Testing.Fixtures import serial_only
 
 from SurfaceTopography import Topography, UniformLineScan, read_topography
 from SurfaceTopography.UniformLineScanAndTopography import (
-    DecoratedUniformTopography, LazyHeights, ScaledUniformTopography)
+    DecoratedUniformTopography, HeightsView, ScaledUniformTopography)
 
 pytestmark = pytest.mark.usefixtures("comm")
 
@@ -88,32 +88,32 @@ _PIPELINES = {
 def test_windows_are_those_of_the_heights(pipeline, masked):
     t = _PIPELINES[pipeline](Topography(_heights(masked), (3.0, 2.0), unit="nm"))
     heights = t.heights()
-    lazy = t.lazy_heights()
-    assert isinstance(lazy, LazyHeights)
-    assert lazy.shape == heights.shape
-    assert lazy.ndim == 2
-    assert len(lazy) == len(heights)
-    assert lazy.dtype == heights.dtype
+    view = t.heights_view()
+    assert isinstance(view, HeightsView)
+    assert view.shape == heights.shape
+    assert view.ndim == 2
+    assert len(view) == len(heights)
+    assert view.dtype == heights.dtype
     for key in _KEYS:
         if pipeline == "transposed":
             key = key[::-1] if isinstance(key, tuple) and len(key) == 2 else key
             if isinstance(key, slice) or isinstance(key, tuple) and len(key) == 1:
                 continue
-        _assert_same(lazy[key], heights[key])
-    all_heights = lazy.materialize()
+        _assert_same(view[key], heights[key])
+    all_heights = view.materialize()
     _assert_same(all_heights, heights)
     assert np.ma.isMaskedArray(all_heights) == np.ma.isMaskedArray(heights)
-    np.testing.assert_allclose(np.asarray(lazy), np.ma.filled(heights, np.nan))
+    np.testing.assert_allclose(np.asarray(view), np.ma.filled(heights, np.nan))
 
 
 def test_data_is_not_copied():
     heights = _heights(False)
     t = Topography(heights, (3.0, 2.0))
-    assert np.shares_memory(t.lazy_heights()[10:20], heights)
-    assert t.lazy_heights().materialize() is t.heights()
+    assert np.shares_memory(t.heights_view()[10:20], heights)
+    assert t.heights_view().materialize() is t.heights()
     # Neither by a conversion to the same unit
     t = Topography(heights, (3.0, 2.0), unit="nm").to_unit("nm")
-    assert np.shares_memory(t.lazy_heights()[10:20], heights)
+    assert np.shares_memory(t.heights_view()[10:20], heights)
 
 
 def test_masked_slopes_mask_the_window():
@@ -121,8 +121,8 @@ def test_masked_slopes_mask_the_window():
     heights = np.ma.masked_array(np.arange(9.0).reshape(3, 3), mask=np.eye(3, dtype=bool))
     heights.mask[1] = True
     t = Topography(heights, (1.0, 1.0)).detrend("slope")
-    _assert_same(t.lazy_heights()[0:2], t.heights()[0:2])
-    _assert_same(t.lazy_heights().materialize(), t.heights())
+    _assert_same(t.heights_view()[0:2], t.heights()[0:2])
+    _assert_same(t.heights_view().materialize(), t.heights())
 
 
 def test_a_step_that_computes_its_heights_differently_is_evaluated():
@@ -137,18 +137,18 @@ def test_a_step_that_computes_its_heights_differently_is_evaluated():
     heights = _heights(False)
     t = Topography(heights, (3.0, 2.0), unit="nm")
     for step in (Negated(t, unit="µm"), Shifted(t)):
-        lazy = step.lazy_heights()
-        assert type(lazy) is LazyHeights
-        _assert_same(lazy[5:9], step.heights()[5:9])
+        view = step.heights_view()
+        assert type(view) is HeightsView
+        _assert_same(view[5:9], step.heights()[5:9])
 
 
 def test_line_scans():
     t = UniformLineScan(np.arange(20.0) ** 2, 4.0, unit="nm").detrend("curvature").to_unit("µm")
-    lazy = t.lazy_heights()
-    assert lazy.shape == (20,)
-    _assert_same(lazy[3:11:2], t.heights()[3:11:2])
-    _assert_same(lazy[7], t.heights()[7])
-    _assert_same(lazy.materialize(), t.heights())
+    view = t.heights_view()
+    assert view.shape == (20,)
+    _assert_same(view[3:11:2], t.heights()[3:11:2])
+    _assert_same(view[7], t.heights()[7])
+    _assert_same(view.materialize(), t.heights())
 
 
 def test_windows_of_a_decomposed_topography(comm):
@@ -161,8 +161,8 @@ def test_windows_of_a_decomposed_topography(comm):
     t = Topography(heights, (2.0, 3.0), unit="nm").domain_decompose((start, 0), (nb_rows, ny), communicator=comm)
     for pipeline in ("height", "curvature", "chain"):
         local = _PIPELINES[pipeline](t)
-        _assert_same(local.lazy_heights()[1:, 2:9], local.heights()[1:, 2:9])
-        _assert_same(local.lazy_heights().materialize(), local.heights())
+        _assert_same(local.heights_view()[1:, 2:9], local.heights()[1:, 2:9])
+        _assert_same(local.heights_view().materialize(), local.heights())
 
 
 def _peak(function):
@@ -208,23 +208,23 @@ def test_writing_a_detrended_map_does_not_hold_its_heights(masked, monkeypatch):
         assert peak < 1.1 * heights.nbytes
 
 
-def test_array_of_lazy_heights_honors_copy():
+def test_array_of_heights_view_honors_copy():
     stored = np.random.default_rng(3).standard_normal((6, 5))
-    lazy = Topography(stored, (1, 1)).lazy_heights()
+    view = Topography(stored, (1, 1)).heights_view()
     # Stored heights: shared unless a copy is asked for
-    assert np.shares_memory(lazy.__array__(), stored)
-    assert np.shares_memory(lazy.__array__(copy=False), stored)
-    copy = lazy.__array__(copy=True)
+    assert np.shares_memory(view.__array__(), stored)
+    assert np.shares_memory(view.__array__(copy=False), stored)
+    copy = view.__array__(copy=True)
     assert not np.shares_memory(copy, stored)
     np.testing.assert_array_equal(copy, stored)
     with pytest.raises(ValueError):
-        lazy.__array__(dtype=np.float32, copy=False)
-    assert lazy.__array__(dtype=np.float32).dtype == np.float32
+        view.__array__(dtype=np.float32, copy=False)
+    assert view.__array__(dtype=np.float32).dtype == np.float32
     # Evaluated heights and heights with undefined points are new arrays
-    evaluated = Topography(stored, (1, 1)).detrend("curvature").lazy_heights()
+    evaluated = Topography(stored, (1, 1)).detrend("curvature").heights_view()
     np.testing.assert_allclose(evaluated.__array__(copy=True), np.asarray(evaluated))
     with pytest.raises(ValueError):
         evaluated.__array__(copy=False)
     masked = np.ma.masked_array(stored, mask=stored > 1)
     with pytest.raises(ValueError):
-        Topography(masked, (1, 1)).lazy_heights().__array__(copy=False)
+        Topography(masked, (1, 1)).heights_view().__array__(copy=False)

@@ -37,7 +37,7 @@ coefficients therefore all carry the unit of the heights.
 import numpy as np
 
 from SurfaceTopography.UniformLineScanAndTopography import (
-    DecoratedUniformTopography, LazyHeights, UniformTopographyInterface)
+    DecoratedUniformTopography, HeightsView, UniformTopographyInterface)
 
 
 def polyfit_line_scan(self, deg):
@@ -333,8 +333,8 @@ def _subtract_polynomial(block, x, y, coeffs):
     raise RuntimeError('Unknown size of coefficients tuple for 2D topographies.')
 
 
-class _DetrendedHeights(LazyHeights):
-    """Heights of a map minus a polynomial, see `LazyHeights`"""
+class _DetrendedHeights(HeightsView):
+    """Heights of a map minus a polynomial, see `HeightsView`"""
 
     def __init__(self, parent, coordinates, coeffs):
         super().__init__(parent)
@@ -538,15 +538,15 @@ class DetrendedUniformTopography(DecoratedUniformTopography):
                 result.fill_value = heights.fill_value
         return result
 
-    def lazy_heights(self):
+    def heights_view(self):
         """
         The detrended heights as an array that is evaluated window by window,
-        see :class:`LazyHeights`: the polynomial is subtracted from the window
+        see :class:`HeightsView`: the polynomial is subtracted from the window
         asked for only.
         """
         if self.dim != 2 or getattr(type(self), "heights") is not DetrendedUniformTopography.heights:
-            return super().lazy_heights()
-        return _DetrendedHeights(self.parent_topography.lazy_heights(), _normalized_coordinates(self), self._coeffs)
+            return super().heights_view()
+        return _DetrendedHeights(self.parent_topography.heights_view(), _normalized_coordinates(self), self._coeffs)
 
     def stringify_plane(self, fmt=lambda x: str(x)):
         """

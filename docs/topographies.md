@@ -403,11 +403,11 @@ print(type(s).__name__)  # Topography
 
 `heights()` returns all heights of a step at once, which takes their memory
 for every step that is evaluated. For a large map that is worked through
-block by block, `lazy_heights()` returns the heights as an array that is
+block by block, `heights_view()` returns the heights as an array that is
 evaluated only where it is indexed with slices:
 
 ```python
-heights = t.scale(2.0).detrend("curvature").lazy_heights()
+heights = t.scale(2.0).detrend("curvature").heights_view()
 heights.shape                 # that of t.heights()
 block = heights[1024:2048]    # rows 1024 to 2047, computed from these rows of the data
 heights.materialize()         # all heights, as heights() returns them
@@ -415,13 +415,13 @@ heights.materialize()         # all heights, as heights() returns them
 
 Rescaling (`scale`, `to_unit`, the calibration a reader applies) and
 detrending a map compute the window asked for from the same window of their
-parent. Any other step evaluates all of its heights when `lazy_heights()` is
+parent. Any other step evaluates all of its heights when `heights_view()` is
 called, and the steps after it work on windows again. A window is a masked
 array where points may be undefined. `to_netcdf` and `to_zarr_pyramid` write
-from `lazy_heights()`, so writing a detrended map needs the memory of its
+from `heights_view()`, so writing a detrended map needs the memory of its
 data and of a block, not of a second copy of the heights. A custom step
-makes its windows available by overriding `lazy_heights()` to return a
-subclass of `LazyHeights` (in `SurfaceTopography.UniformLineScanAndTopography`)
+makes its windows available by overriding `heights_view()` to return a
+subclass of `HeightsView` (in `SurfaceTopography.UniformLineScanAndTopography`)
 that implements `_evaluate(block, key)`.
 
 Custom pipeline steps can be written as classes derived from

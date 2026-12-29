@@ -42,16 +42,16 @@ from .HeightContainer import (
 from .Support.UnitConversion import get_unit_conversion_factor
 
 
-#: Number of values that `LazyHeights.materialize` evaluates at a time
-_LAZY_BLOCK_SIZE = 2**16
+#: Number of values that `HeightsView.materialize` evaluates at a time
+_VIEW_BLOCK_SIZE = 2**16
 
 
-class LazyHeights:
+class HeightsView:
     """
     The heights of a uniform line scan or topography as an array that is
     evaluated only where it is indexed with slices::
 
-        heights = topography.lazy_heights()
+        heights = topography.heights_view()
         block = heights[1024:2048]             # rows 1024 to 2047
         window = heights[::2, 512:1024]
 
@@ -74,7 +74,7 @@ class LazyHeights:
         """
         Parameters
         ----------
-        parent : np.ndarray or LazyHeights
+        parent : np.ndarray or HeightsView
             The heights this object is computed from.
         """
         self._parent = parent
@@ -124,14 +124,14 @@ class LazyHeights:
         heights : np.ndarray or np.ma.MaskedArray
             Masked if any window is.
         """
-        if type(self) is LazyHeights:
+        if type(self) is HeightsView:
             parent = self._parent
-            return parent.materialize() if isinstance(parent, LazyHeights) else parent
+            return parent.materialize() if isinstance(parent, HeightsView) else parent
         shape = self.shape
         result = np.empty(shape, dtype=self.dtype)
         mask = None
         fill_value = None
-        rows = max(1, _LAZY_BLOCK_SIZE // max(1, int(np.prod(shape[1:]))))
+        rows = max(1, _VIEW_BLOCK_SIZE // max(1, int(np.prod(shape[1:]))))
         for start in range(0, shape[0], rows):
             block = self[start:start + rows]
             result[start:start + rows] = np.ma.getdata(block)
@@ -154,12 +154,12 @@ class LazyHeights:
         the type asked for are returned as they are unless `copy` is true.
         Anything else is a new array, which is an error if `copy` is false.
         """
-        lazy = self
-        while type(lazy) is LazyHeights and isinstance(lazy._parent, LazyHeights):
-            lazy = lazy._parent
+        view = self
+        while type(view) is HeightsView and isinstance(view._parent, HeightsView):
+            view = view._parent
         heights = self.materialize()
         # Whether `heights` is an array of its own rather than the stored one
-        new = type(lazy) is not LazyHeights
+        new = type(view) is not HeightsView
         if np.ma.isMaskedArray(heights):
             heights = np.ma.filled(heights.astype(float), np.nan)
             new = True
@@ -172,7 +172,7 @@ class LazyHeights:
         return result
 
 
-class _ScaledHeights(LazyHeights):
+class _ScaledHeights(HeightsView):
     """Heights times a factor"""
 
     def __init__(self, parent, factor):
@@ -328,13 +328,13 @@ class UniformLineScan(AbstractTopography, UniformTopographyInterface):
                 fname = fname + ".gz"
         np.savetxt(fname, self.heights())
 
-    def lazy_heights(self):
+    def heights_view(self):
         """
         The heights as an array that is evaluated window by window, see
-        :class:`LazyHeights`. This object owns its heights: nothing is
+        :class:`HeightsView`. This object owns its heights: nothing is
         computed.
         """
-        return LazyHeights(self.heights())
+        return HeightsView(self.heights())
 
     def squeeze(self):
         """Return this object; it already owns its data."""
@@ -658,13 +658,13 @@ class Topography(AbstractTopography, UniformTopographyInterface):
     def communicator(self):
         return self._communicator
 
-    def lazy_heights(self):
+    def heights_view(self):
         """
         The heights as an array that is evaluated window by window, see
-        :class:`LazyHeights`. This object owns its heights: nothing is
+        :class:`HeightsView`. This object owns its heights: nothing is
         computed.
         """
-        return LazyHeights(self.heights())
+        return HeightsView(self.heights())
 
     def squeeze(self):
         """Return this object; it already owns its data."""
@@ -753,13 +753,13 @@ class DecoratedUniformTopography(DecoratedTopography, UniformTopographyInterface
         else:
             return (*self.positions(**kwargs), self.heights())
 
-    def lazy_heights(self):
+    def heights_view(self):
         """
         The heights as an array that is evaluated window by window, see
-        :class:`LazyHeights`. A pipeline step that cannot compute a window of
+        :class:`HeightsView`. A pipeline step that cannot compute a window of
         its heights on its own (this default) evaluates all of them here.
         """
-        return LazyHeights(self.heights())
+        return HeightsView(self.heights())
 
     def squeeze(self):
         """
@@ -860,15 +860,15 @@ class ScaledUniformTopography(DecoratedUniformTopography):
             return self.parent_topography.heights()
         return factor * self.parent_topography.heights()
 
-    def lazy_heights(self):
+    def heights_view(self):
         """
         The rescaled heights as an array that is evaluated window by window,
-        see :class:`LazyHeights`.
+        see :class:`HeightsView`.
         """
         if getattr(type(self), "heights") is not ScaledUniformTopography.heights:
             # A subclass that computes its heights differently
-            return super().lazy_heights()
-        heights = self.parent_topography.lazy_heights()
+            return super().heights_view()
+        heights = self.parent_topography.heights_view()
         factor = self.height_scale_factor
         if factor == 1:
             return heights

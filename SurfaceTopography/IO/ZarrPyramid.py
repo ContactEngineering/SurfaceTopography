@@ -52,7 +52,7 @@ from ..Support.UnitConversion import (
     suggest_length_unit,
 )
 from ..Uniform.Detrending import DetrendedUniformTopography
-from ..UniformLineScanAndTopography import LazyHeights
+from ..UniformLineScanAndTopography import HeightsView
 from .DZI import _coarsen
 
 OME_VERSION = "0.5"
@@ -351,8 +351,8 @@ def write_zarr_pyramid(
     if tile_size < 1 or shard_tiles < 1:
         raise ValueError("Tile size and number of tiles per shard must be positive.")
     # (Nested lists are accepted; masks are kept and arrays not copied.
-    # Lazy heights are evaluated block by block as they are written.)
-    if not isinstance(data, LazyHeights):
+    # A view of the heights is evaluated block by block as they are written.)
+    if not isinstance(data, HeightsView):
         data = np.asanyarray(data)
     if data.ndim != 2:
         raise ValueError("Data must be two-dimensional.")
@@ -527,7 +527,7 @@ def write_topography_zarr_pyramid(
     # The heights are evaluated block by block and converted to the unit
     # while they are written: neither the heights of the last pipeline steps
     # nor those in that unit exist as a whole
-    heights = self.lazy_heights()
+    heights = self.heights_view()
     for stage in self.pipeline():
         if isinstance(stage, DetrendedUniformTopography):
             # The last detrending step determines the exported data

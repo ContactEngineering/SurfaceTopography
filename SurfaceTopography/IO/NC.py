@@ -553,7 +553,7 @@ def write_nc_uniform(topography, fobj, format=None):
         # the byte order of the file then need the memory of a block, not of
         # the heights of the process. The heights are evaluated block by
         # block, too: those of the last pipeline steps do not exist as a whole
-        h = topography.lazy_heights()
+        h = topography.heights_view()
         blocks = _blocks(h)
         nb_blocks = len(blocks)
         if decomposed:
