@@ -181,8 +181,10 @@ class _ScaledHeights(HeightsView):
 
     @property
     def dtype(self):
-        # That of a window, whatever the types of heights and factor are
-        return (self._factor * np.empty(0, dtype=self._parent.dtype)).dtype
+        # That of a window, whatever the types of heights and factor are: an
+        # empty window is scaled, since masked heights are not promoted as
+        # plain ones are
+        return (self._factor * self._parent[(slice(0, 0),) * self.ndim]).dtype
 
     def _evaluate(self, block, key):
         return self._factor * block

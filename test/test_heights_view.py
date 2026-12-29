@@ -237,16 +237,20 @@ class _SinglePrecision(DecoratedUniformTopography):
         return self.parent_topography.heights().astype(np.float32)
 
 
+@pytest.mark.parametrize("masked", [False, True])
 @pytest.mark.parametrize("step", [
     lambda t: t.scale(2.5),
     lambda t: t.detrend(coeffs=[1]),
     lambda t: t.detrend(coeffs=[1, 2, 3]),
     lambda t: t.scale(2.5).detrend("curvature"),
 ])
-def test_type_of_view_is_that_of_the_heights(step):
+def test_type_of_view_is_that_of_the_heights(step, masked):
     """A view, its windows and all of it have the type of `heights()`, also
-    where that is not float64."""
+    where that is not float64. (NumPy promotes masked float32 heights times a
+    number to float64 and leaves plain ones float32.)"""
     heights = np.random.default_rng(8).standard_normal((12, 9))
+    if masked:
+        heights = np.ma.masked_array(heights, mask=heights > 1)
     t = step(_SinglePrecision(Topography(heights, (1, 1))))
     view = t.heights_view()
     assert view.dtype == t.heights().dtype
