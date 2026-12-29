@@ -173,6 +173,10 @@ class DetrendedNonuniformTopography(DecoratedNonuniformTopography):
             return "plane fit"
         return "polynomial levelling"
 
+    def _processing_step_call(self):
+        # The mode can be changed after the step was created
+        return "detrend", (), {"detrend_mode": self._detrend_mode}
+
     def _processing_step_parameters(self):
         return {
             "detrend_mode": self._detrend_mode,

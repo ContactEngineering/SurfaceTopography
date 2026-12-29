@@ -215,7 +215,8 @@ def test_generic_pipeline_function_and_other_steps():
     assert step["parameters"]["height_scale_factor"] == 2.0
     step = t.transpose().processing_steps[-1]
     assert step == {"name": "other", "applied_by": "software", "software": "SurfaceTopography",
-                    "parameters": {"operation": "transposition"}}
+                    "parameters": {"operation": "transposition"},
+                    "call": {"function": "transpose", "args": [], "kwargs": {}, "replayable": True}}
     step = t.window().processing_steps[-1]
     assert step["name"] == "filter"
     assert step["parameters"]["type"] == "window"
@@ -251,3 +252,61 @@ def test_superposition_names_the_steps_of_the_second_topography():
     assert steps[-1]["parameters"]["operation"] == "superposition"
     assert [step["name"] for step in steps[-1]["parameters"]["processing_steps"]] == [
         "interpolation", "offset removal"]
+
+
+def replay(topography, steps):
+    """Repeat the steps of this package on another topography"""
+    for step in steps:
+        call = step["call"]
+        assert call["replayable"]
+        topography = topography.apply(call["function"], *call["args"], **call["kwargs"])
+    return topography
+
+
+def test_steps_hold_the_calls_that_repeat_them():
+    def pipeline(t):
+        return t.fill_undefined_data(0.0).detrend("curvature").to_unit("nm").scale(2.0, 3.0).transpose() \
+            .scan_line_align().window("hann")
+
+    t = pipeline(make_topography())
+    steps = t.processing_steps
+    assert [step["call"]["function"] for step in steps] == [
+        "fill_undefined_data", "detrend", "to_unit", "scale", "transpose", "scan_line_align", "window"]
+    assert steps[2]["call"] == {"function": "to_unit", "args": ["nm"], "kwargs": {}, "replayable": True}
+    for step in steps:
+        assert ProcessingStepModel(**step).model_dump(exclude_none=True) == step
+
+    # The steps survive JSON, and repeat the pipeline on other data
+    steps = json.loads(json.dumps(steps))
+    rng = np.random.default_rng(11)
+    other = Topography(rng.standard_normal((19, 23)), (2.0, 3.0), unit="um")
+    np.testing.assert_allclose(replay(other, steps).heights(), pipeline(other).heights())
+
+    # ... also after squeezing, pickling and storing
+    assert t.squeeze().processing_steps == t.processing_steps
+    t = t.parent_topography  # (windowed topographies cannot be pickled)
+    assert pickle.loads(pickle.dumps(t)).processing_steps == t.processing_steps
+    assert pickle.loads(pickle.dumps(t)).detrend("center").processing_steps[:-1] == t.processing_steps
+
+
+def test_call_follows_a_changed_detrend_mode():
+    t = make_topography().fill_undefined_data(0.0).detrend("center")
+    t.detrend_mode = "curvature"
+    assert t.processing_steps[-1]["call"] == {
+        "function": "detrend", "args": [], "kwargs": {"detrend_mode": "curvature"}, "replayable": True}
+
+
+def test_calls_that_cannot_be_repeated_say_so():
+    periodic = Topography(np.random.default_rng(1).random((16, 16)), (2.0, 2.0), periodic=True)
+    call = periodic.filter(lambda q: q < 1).processing_steps[-1]["call"]
+    assert call["function"] == "filter"
+    assert not call["replayable"]
+    call = periodic.translate((1, 2)).processing_steps[-1]["call"]
+    assert call == {"function": "translate", "args": [[1, 2]], "kwargs": {}, "replayable": True}
+    # Another topography as argument
+    call = periodic.superpose(periodic).processing_steps[-1]["call"]
+    assert call["function"] == "superpose"
+    assert not call["replayable"]
+    # A step that was constructed directly has no call
+    from SurfaceTopography.UniformLineScanAndTopography import TransposedUniformTopography
+    assert "call" not in TransposedUniformTopography(periodic).processing_steps[-1]

@@ -75,6 +75,10 @@ class ProcessingStepModel(pydantic.BaseModel):
     software: Optional[str] = None
     # Details of the step (orders, filter types, cutoffs, ...)
     parameters: Optional[dict[str, Any]] = None
+    # The call of this package that repeats the step: the name of the
+    # pipeline function ("function"), its arguments ("args", "kwargs") and
+    # whether these are complete ("replayable")
+    call: Optional[dict[str, Any]] = None
 
 
 class ProcessingModel(pydantic.BaseModel):
