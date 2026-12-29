@@ -99,6 +99,9 @@ def _row_blocks(data):
     """Slices that split the first axis of `data` into blocks of about
     `_BLOCK_SIZE` values, each (but the last) with an even number of rows"""
     nx, ny = data.shape
+    if ny == 0:
+        # No values, hence no blocks
+        return []
     rows = max(2, 2 * (_BLOCK_SIZE // (2 * ny)))
     return [slice(i, min(i + rows, nx)) for i in range(0, nx, rows)]
 
@@ -155,8 +158,10 @@ def _write_full_resolution(
         sums = np.empty((math.ceil(nx / 2), math.ceil(ny / 2)))
         counts = np.empty(sums.shape, dtype=np.int32)
     # Slabs and blocks start at even indices, so that the 2 x 2 blocks do not
-    # straddle them
-    slab += slab % 2
+    # straddle them. A slab of two whole shards keeps an odd shard width
+    # aligned: no shard is then written twice.
+    if slab % 2:
+        slab *= 2
     for y0 in range(0, ny, slab):
         y1 = min(y0 + slab, ny)
         rescaled = np.empty((nx, y1 - y0), dtype=np.float32)
@@ -344,7 +349,9 @@ def write_zarr_pyramid(
         raise ValueError(f"Unknown downsampling method {downsample}.")
     if tile_size < 1 or shard_tiles < 1:
         raise ValueError("Tile size and number of tiles per shard must be positive.")
-    if np.ndim(data) != 2:
+    # (Nested lists are accepted; masks are kept and arrays not copied)
+    data = np.asanyarray(data)
+    if data.ndim != 2:
         raise ValueError("Data must be two-dimensional.")
 
     # Undefined points are carried through as NaN; infinite values are
