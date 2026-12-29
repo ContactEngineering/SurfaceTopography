@@ -307,8 +307,19 @@ t.processing_steps
 - A function that returns a topography with heights of its own, such as
   `interpolate_fourier`, continues the list of the topography it was called
   on and adds an entry for itself.
-- A topography constructed from an array, or read from a file of another
-  format, starts with an empty list.
+- A topography constructed from an array starts with an empty list. One
+  read from a file of another format starts with what the reader did to
+  the stored values: most readers apply the height calibration of the file
+  with `scale`, which is then the first entry. Reading the file again
+  applies it again, so to repeat on a freshly read map only what was done
+  after reading, note the length of the list right after reading and take
+  the entries from there on:
+
+  ```python
+  t = read_topography("map.di")
+  nb_reader_steps = len(t.processing_steps)
+  steps = t.detrend("curvature").processing_steps[nb_reader_steps:]
+  ```
 
 ## Analysis and pipeline functions
 

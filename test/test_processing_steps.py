@@ -432,3 +432,20 @@ def test_call_of_a_pipeline_function_follows_its_live_arguments():
         np.testing.assert_allclose(shifted.heights(), t.heights() + 12.0)
     finally:
         del UniformTopographyInterface._functions["add_all"]
+
+
+def test_steps_of_the_reader_come_first_and_can_be_left_out_of_a_replay():
+    import os
+
+    from SurfaceTopography import read_topography
+
+    fn = os.path.join(os.path.dirname(__file__), "file_format_examples", "di-1.di")
+    t = read_topography(fn)
+    nb_reader_steps = len(t.processing_steps)
+    # The reader applies the height calibration of the file
+    assert [step["call"]["function"] for step in t.processing_steps] == ["scale"]
+    detrended = t.detrend("curvature")
+    steps = detrended.processing_steps
+    assert steps[:nb_reader_steps] == t.processing_steps
+    np.testing.assert_allclose(replay(read_topography(fn), steps[nb_reader_steps:]).heights(),
+                               detrended.heights())
