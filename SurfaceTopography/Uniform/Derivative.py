@@ -359,7 +359,7 @@ def _periodic_ranges(start, stop, nb_grid_pts):
         position += length
 
 
-def _apply_stencil(heights, terms, region, nb_block_pts=2 ** 17):
+def _apply_stencil(heights, terms, region, reference=None, nb_block_pts=2 ** 17):
     """
     Weighted sum of periodically shifted copies of the heights.
 
@@ -374,6 +374,11 @@ def _apply_stencil(heights, terms, region, nb_block_pts=2 ** 17):
         Weight of the height at each grid offset (a tuple of int).
     region : tuple of slice
         Grid points at which the sum is evaluated.
+    reference : tuple of int, optional
+        Grid offset of a height that is subtracted from all heights before
+        they are summed. For weights that add up to zero, this yields the same
+        sum without the rounding error of the absolute heights, and exactly
+        zero for constant heights. (Default: None)
     nb_block_pts : int, optional
         Approximate number of grid points in a block. (Default: 2**17)
 
@@ -388,18 +393,31 @@ def _apply_stencil(heights, terms, region, nb_block_pts=2 ** 17):
         return result
     nb_rows = max(1, nb_block_pts // int(np.prod(result.shape[1:])))
     scratch = np.empty((min(nb_rows, len(result)),) + result.shape[1:])
+    reference_heights = None if reference is None else np.empty_like(scratch)
     for row in range(0, len(result), nb_rows):
         block = result[row:row + nb_rows]
         # Grid indices of the points in this block
         bounds = [(ranges[0].start + row, ranges[0].start + row + len(block))]
         bounds += [(r.start, r.stop) for r in ranges[1:]]
-        for offset, weight in terms.items():
+
+        def shifted(offset):
+            """Slices into the block and into the heights displaced by `offset`"""
             pieces = [list(_periodic_ranges(start + o, stop + o, n))
                       for (start, stop), o, n in zip(bounds, offset, heights.shape)]
             for piece in itertools.product(*pieces):
-                target = tuple(t for t, _ in piece)
-                source = tuple(g for _, g in piece)
-                block[target] += np.multiply(weight, heights[source], out=scratch[target])
+                yield tuple(t for t, _ in piece), tuple(g for _, g in piece)
+
+        if reference is not None:
+            for target, source in shifted(reference):
+                reference_heights[target] = heights[source]
+        for offset, weight in terms.items():
+            for target, source in shifted(offset):
+                if reference is None:
+                    np.multiply(weight, heights[source], out=scratch[target])
+                else:
+                    np.subtract(heights[source], reference_heights[target], out=scratch[target])
+                    scratch[target] *= weight
+                block[target] += scratch[target]
     return result
 
 
@@ -622,6 +640,9 @@ def derivative(
             else:
                 # The displacement of a stencil point is the same at every grid point, and so are the weights
                 # of the linear interpolation. The derivative is hence a weighted sum of shifted heights.
+                if op.stencil.ndim != self.dim:
+                    raise ValueError(f"The derivative operator has {op.stencil.ndim} dimensions, but the "
+                                     f"topography has {self.dim}.")
                 terms = {}
                 for stencil_coordinate, stencil_value in np.ndenumerate(op.stencil):
                     if stencil_value:
@@ -634,7 +655,13 @@ def derivative(
                 # Heights are wrapped periodically; for nonperiodic data, only
                 # points that need no wrapping are computed
                 region = (slice(None),) * self.dim if is_periodic else _nonperiodic_slices(s, op)
-                _der = _apply_stencil(heights, terms, region)
+                reference = None
+                if terms and np.sum(op.stencil) == 0:
+                    # The weights add up to zero (up to rounding): sum differences to the height with the
+                    # largest weight, so that the rounding error does not scale with the absolute heights
+                    reference = max(terms, key=lambda offset: abs(terms[offset]))
+                    del terms[reference]
+                _der = _apply_stencil(heights, terms, region, reference)
 
             # We need to divide by the grid spacing to make this a
             # derivative. The grid spacing is that of the direction the
@@ -648,7 +675,10 @@ def derivative(
             _der /= scaled_pixel_size[direction] ** n
 
             # Mask array if it has NaNs
-            if not np.isfinite(_der).all():
+            with np.errstate(invalid="ignore", over="ignore"):
+                # The sum is finite only if all values are (and needs no temporary array)
+                all_finite = np.isfinite(np.sum(_der))
+            if not all_finite:
                 _der = np.ma.masked_invalid(_der, copy=False)
 
             if scale_factor_is_array:

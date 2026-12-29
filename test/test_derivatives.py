@@ -591,3 +591,27 @@ def test_memory_of_derivative():
             tracemalloc.stop()
         # Two directions, and temporary arrays of blocks and boolean flags
         assert peak < 2.6 * t.heights().nbytes
+
+
+@pytest.mark.parametrize("scale_factor", [2 ** -55, 1e-8, 0.3, 1.5, 7])
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_derivatives_of_constant_heights_vanish(scale_factor, n):
+    # Also for heights that are large compared to the step of the derivative
+    t = UniformLineScan(np.full(16, 1e6), 16.0, periodic=True)
+    np.testing.assert_array_equal(t.derivative(n, scale_factor=scale_factor), 0)
+    t = Topography(np.full((8, 9), 1e6), (8.0, 9.0), periodic=True)
+    for d in t.derivative(n, scale_factor=scale_factor):
+        np.testing.assert_array_equal(d, 0)
+
+
+def test_operator_of_wrong_dimension_is_rejected():
+    t = UniformLineScan(np.arange(8.0), 8.0)
+    with pytest.raises(ValueError):
+        t.derivative(1, operator=Derivative.first_2d_x)
+
+
+def test_undefined_point_does_not_wrap_in_nonperiodic_line_scan():
+    h = np.ma.masked_array(np.arange(7.0) ** 2, mask=[True] + [False] * 6)
+    d = UniformLineScan(h, 7.0).derivative(1)
+    np.testing.assert_array_equal(np.ma.getmaskarray(d), [True] + [False] * 5)
+    np.testing.assert_allclose(d[1:], [3, 5, 7, 9, 11])
