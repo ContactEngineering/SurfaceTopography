@@ -117,7 +117,9 @@ class AbstractTopography(object):
     def _record_call(self, name, args, kwargs, result):
         """Note on a new pipeline step `result` the call that created it,
         for `processing_steps`"""
-        kwargs = {key: value for key, value in kwargs.items() if key != "dois"}
+        # The record must not follow lists that the caller changes later
+        args = _copy_containers(tuple(args))
+        kwargs = _copy_containers({key: value for key, value in kwargs.items() if key != "dois"})
         if isinstance(result, DecoratedTopography):
             if result.parent_topography is self and "_pipeline_call" not in result.__dict__:
                 result._pipeline_call = name, args, kwargs
@@ -309,6 +311,16 @@ _PROCESSING_STEP_NAMES = {
     "interpolate_fourier": "interpolation",
     "domain_decompose": None,
 }
+
+
+def _copy_containers(value):
+    """Copy of the lists, tuples and dictionaries of `value`, down to the
+    values they hold, which are not copied"""
+    if isinstance(value, dict):
+        return {key: _copy_containers(entry) for key, entry in value.items()}
+    if type(value) in (list, tuple):
+        return type(value)(_copy_containers(entry) for entry in value)
+    return value
 
 
 def _is_plain(value):

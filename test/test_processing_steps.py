@@ -392,3 +392,17 @@ def test_functions_that_return_new_heights_continue_the_list():
     # The parent is left as it was
     assert detrended.processing_steps == steps[:1]
     assert periodic.processing_steps == []
+
+
+def test_call_does_not_follow_the_lists_of_the_caller():
+    t = make_topography().fill_undefined_data(0.0)
+    factor = [2, 2]
+    d = t.downsample(factor)
+    window = ["kaiser", 14]
+    w = t.window(window, direction="x")
+    factor[:] = [4, 4]
+    window[1] = 2
+    assert d.processing_steps[-1]["call"]["args"] == [[2, 2]]
+    np.testing.assert_array_equal(replay(t, d.processing_steps[-1:]).heights(), d.heights())
+    assert w.processing_steps[-1]["call"]["args"] == [["kaiser", 14]]
+    np.testing.assert_allclose(replay(t, w.processing_steps[-1:]).heights(), w.heights())
