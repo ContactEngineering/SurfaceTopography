@@ -181,7 +181,8 @@ class _ScaledHeights(HeightsView):
 
     @property
     def dtype(self):
-        return np.result_type(self._parent.dtype, float)
+        # That of a window, whatever the types of heights and factor are
+        return (self._factor * np.empty(0, dtype=self._parent.dtype)).dtype
 
     def _evaluate(self, block, key):
         return self._factor * block

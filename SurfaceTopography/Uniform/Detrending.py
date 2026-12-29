@@ -343,7 +343,10 @@ class _DetrendedHeights(HeightsView):
 
     @property
     def dtype(self):
-        return np.result_type(self._parent.dtype, float)
+        # That of a window: a constant may leave the type of the heights
+        # as it is, the coordinates of a polynomial make it float
+        block = np.empty((0, 0), dtype=self._parent.dtype)
+        return _subtract_polynomial(block, self._x[:0], self._y[:0], self._coeffs).dtype
 
     def _evaluate(self, block, key):
         return _subtract_polynomial(block, self._x[key[0]], self._y[key[1]], self._coeffs)

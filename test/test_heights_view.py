@@ -228,3 +228,28 @@ def test_array_of_heights_view_honors_copy():
     masked = np.ma.masked_array(stored, mask=stored > 1)
     with pytest.raises(ValueError):
         Topography(masked, (1, 1)).heights_view().__array__(copy=False)
+
+
+class _SinglePrecision(DecoratedUniformTopography):
+    """A step whose heights are float32"""
+
+    def heights(self):
+        return self.parent_topography.heights().astype(np.float32)
+
+
+@pytest.mark.parametrize("step", [
+    lambda t: t.scale(2.5),
+    lambda t: t.detrend(coeffs=[1]),
+    lambda t: t.detrend(coeffs=[1, 2, 3]),
+    lambda t: t.scale(2.5).detrend("curvature"),
+])
+def test_type_of_view_is_that_of_the_heights(step):
+    """A view, its windows and all of it have the type of `heights()`, also
+    where that is not float64."""
+    heights = np.random.default_rng(8).standard_normal((12, 9))
+    t = step(_SinglePrecision(Topography(heights, (1, 1))))
+    view = t.heights_view()
+    assert view.dtype == t.heights().dtype
+    assert view[2:5, 1:4].dtype == view.dtype
+    assert view.materialize().dtype == view.dtype
+    _assert_same(view.materialize(), t.heights())
