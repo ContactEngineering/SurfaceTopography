@@ -80,9 +80,38 @@ interpolated (argument `interpolation`):
 
 | `interpolation` | Heights between grid points | Cost per scale | Notes |
 |-|-|-|-|
-| `"linear"` (default) | linear (bilinear on maps) interpolation | $O(N)$ | local; undefined data yield masked derivatives |
+| `"linear"` (default) | linear interpolation (on maps: linear on each of the two triangles of a grid cell, as `interpolate_linear`) | $O(N)$ | local; undefined data yield masked derivatives |
 | `"fourier"` | Fourier interpolation: the stencil's Fourier multiplier is applied to $\tilde h$ | $O(N\log N)$ | exact stencil for integer $s$ on periodic data; large errors for nonperiodic data; raises `UndefinedDataError` for undefined data; required for `mask_function` and `FourierDerivative` |
 | `"disable"` | none, integer $s$ only | $O(N)$ | raises `ValueError` if interpolation would be needed |
+
+With linear interpolation, the displacement of a stencil point from the grid
+point at which the derivative is taken is the same everywhere, and so are the
+interpolation weights. The derivative is therefore a weighted sum of copies of
+the heights that are shifted by whole grid points,
+
+$$
+D_s h(\mathbf x_i) = \frac{1}{(s\Delta x)^n}\sum_{\mathbf o} c_{\mathbf o}\, h(\mathbf x_{i + \mathbf o}),
+\qquad
+c_{\mathbf o} = \sum_{\mathbf k} a_{\mathbf k}\, w_{\mathbf o}(s\mathbf k),
+$$
+
+where $a_{\mathbf k}$ are the stencil coefficients and $w_{\mathbf o}(\mathbf r)$
+the weight of the grid point at offset $\mathbf o$ in the height interpolated
+at displacement $\mathbf r$ (two grid points for line scans, the three corners
+of a triangle for maps). The sum is evaluated in blocks of rows, so that the
+result is the only array of the size of the map that is allocated. Three
+details:
+
+- The coefficients of a derivative stencil add up to zero. The sum is taken
+  over the differences to the height with the largest $\lvert c_{\mathbf o}\rvert$,
+  which makes the derivative of constant heights exactly zero and keeps the
+  rounding error independent of the mean height.
+- A derivative is undefined (masked) exactly if an undefined height enters it
+  with nonzero interpolation weight.
+- Periodic topographies wrap the shifted copies around. For nonperiodic
+  topographies, the derivative is only computed at the points where the scaled
+  stencil lies inside the data, which makes the result smaller than the
+  topography.
 
 `mask_function` receives the frequencies of the Fourier grid in units of
 1/length, an array of shape `(dim, ...)` equal to $\mathbf q/2\pi$. It returns
