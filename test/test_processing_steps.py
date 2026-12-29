@@ -406,3 +406,29 @@ def test_call_does_not_follow_the_lists_of_the_caller():
     np.testing.assert_array_equal(replay(t, d.processing_steps[-1:]).heights(), d.heights())
     assert w.processing_steps[-1]["call"]["args"] == [["kaiser", 14]]
     np.testing.assert_allclose(replay(t, w.processing_steps[-1:]).heights(), w.heights())
+
+
+def test_call_of_a_pipeline_function_follows_its_live_arguments():
+    from SurfaceTopography.HeightContainer import UniformTopographyInterface
+    from SurfaceTopography.Pipeline import pipeline_function
+    from SurfaceTopography.UniformLineScanAndTopography import DecoratedUniformTopography
+
+    @pipeline_function(DecoratedUniformTopography)
+    def add_all(topography, offsets, factor=1.0):
+        return topography.heights() + factor * sum(offsets)
+
+    UniformTopographyInterface.register_function("add_all", add_all)
+    try:
+        t = make_topography().fill_undefined_data(0.0)
+        offsets = [1.0, 2.0]
+        shifted = t.add_all(offsets, factor=2.0)
+        # The function is evaluated when the heights are asked for
+        offsets.append(3.0)
+        step = shifted.processing_steps[-1]
+        assert step["parameters"]["args"] == [[1.0, 2.0, 3.0]]
+        assert step["call"] == {"function": "add_all", "args": [[1.0, 2.0, 3.0]], "kwargs": {"factor": 2.0},
+                                "replayable": True}
+        np.testing.assert_allclose(replay(t, [step]).heights(), shifted.heights())
+        np.testing.assert_allclose(shifted.heights(), t.heights() + 12.0)
+    finally:
+        del UniformTopographyInterface._functions["add_all"]
