@@ -49,9 +49,10 @@ from ..HeightContainer import UniformTopographyInterface
 from ..Support.UnitConversion import (
     get_unit_conversion_factor,
     mangle_length_unit_ascii,
-    suggest_length_unit_for_data,
+    suggest_length_unit,
 )
 from ..Uniform.Detrending import DetrendedUniformTopography
+from ..UniformLineScanAndTopography import HeightsView
 from .DZI import _coarsen
 
 OME_VERSION = "0.5"
@@ -349,8 +350,10 @@ def write_zarr_pyramid(
         raise ValueError(f"Unknown downsampling method {downsample}.")
     if tile_size < 1 or shard_tiles < 1:
         raise ValueError("Tile size and number of tiles per shard must be positive.")
-    # (Nested lists are accepted; masks are kept and arrays not copied)
-    data = np.asanyarray(data)
+    # (Nested lists are accepted; masks are kept and arrays not copied.
+    # A view of the heights is evaluated block by block as they are written.)
+    if not isinstance(data, HeightsView):
+        data = np.asanyarray(data)
     if data.ndim != 2:
         raise ValueError("Data must be two-dimensional.")
 
@@ -462,6 +465,26 @@ def write_zarr_pyramid(
         _pack(directory, fobj)
 
 
+def _suggest_unit(data, unit):
+    """A unit suited to the range of `data`, which has the unit `unit`; as
+    `suggest_length_unit_for_data`, block by block"""
+    mx, mn = -np.inf, np.inf
+    infinite = False
+    for rows in _row_blocks(data):
+        block = np.ma.filled(np.ma.asarray(data[rows], dtype=float), np.nan)
+        block = block[~np.isnan(block)]
+        if block.size > 0:
+            infinite = infinite or not np.isfinite(block).all()
+            mx, mn = max(mx, float(block.max())), min(mn, float(block.min()))
+    if mx < mn and not infinite:
+        raise ValueError('Data does not contain values that are not NaN.')
+    if infinite:
+        # There are Inf or -Inf values in the data: the original unit
+        return unit
+    factor = get_unit_conversion_factor(unit, 'm')
+    return suggest_length_unit('linear', factor * mn, factor * mx)
+
+
 def write_topography_zarr_pyramid(
     self: UniformTopographyInterface,
     fobj,
@@ -501,10 +524,10 @@ def write_topography_zarr_pyramid(
         read from a file. A detrending step in the pipeline takes
         precedence. (Default: None)
     """
-    # The heights are evaluated once and converted to the unit while they are
-    # written: evaluating the pipeline again in that unit would hold two more
-    # copies of them
-    heights = self.heights()
+    # The heights are evaluated block by block and converted to the unit
+    # while they are written: neither the heights of the last pipeline steps
+    # nor those in that unit exist as a whole
+    heights = self.heights_view()
     for stage in self.pipeline():
         if isinstance(stage, DetrendedUniformTopography):
             # The last detrending step determines the exported data
@@ -512,7 +535,7 @@ def write_topography_zarr_pyramid(
     if self.unit is None:
         unit, factor = None, 1
     else:
-        unit = suggest_length_unit_for_data("linear", heights, self.unit)
+        unit = _suggest_unit(heights, self.unit)
         factor = get_unit_conversion_factor(self.unit, unit)
     write_zarr_pyramid(
         heights,

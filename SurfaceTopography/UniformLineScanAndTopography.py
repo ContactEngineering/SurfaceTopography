@@ -42,6 +42,154 @@ from .HeightContainer import (
 from .Support.UnitConversion import get_unit_conversion_factor
 
 
+#: Number of values that `HeightsView.materialize` evaluates at a time
+_VIEW_BLOCK_SIZE = 2**16
+
+
+class HeightsView:
+    """
+    The heights of a uniform line scan or topography as an array that is
+    evaluated only where it is indexed with slices::
+
+        heights = topography.heights_view()
+        block = heights[1024:2048]             # rows 1024 to 2047
+        window = heights[::2, 512:1024]
+
+    A pipeline keeps the heights of its data and computes those of each step
+    from them. `topography.heights()` returns the result as a whole, which
+    takes the memory of all heights for every call. Of the steps that are
+    computed point by point (rescaling, removing a polynomial trend), this
+    object evaluates the window asked for only, so that a consumer that works
+    through the heights block by block needs the memory of a block.
+
+    Indexing with slices, one per dimension at most, returns the heights of
+    the window: an array, or a masked array where points may be undefined.
+    Whether it is masked may differ from window to window; use `np.ma`
+    functions on it. Any other index evaluates all heights first.
+
+    This base class wraps an array that exists already.
+    """
+
+    def __init__(self, parent):
+        """
+        Parameters
+        ----------
+        parent : np.ndarray or HeightsView
+            The heights this object is computed from.
+        """
+        self._parent = parent
+
+    @property
+    def shape(self):
+        return self._parent.shape
+
+    @property
+    def ndim(self):
+        return len(self.shape)
+
+    @property
+    def dtype(self):
+        return self._parent.dtype
+
+    def __len__(self):
+        return self.shape[0]
+
+    def _evaluate(self, block, key):
+        """The heights of the window `key` (a tuple of one slice per
+        dimension), given those of the parent, `block`."""
+        return block
+
+    def _window(self, key):
+        """`key` as a tuple of one slice per dimension; None if it is not
+        made of slices only"""
+        if not isinstance(key, tuple):
+            key = (key,)
+        if len(key) > self.ndim or not all(isinstance(k, slice) for k in key):
+            return None
+        return key + (slice(None),) * (self.ndim - len(key))
+
+    def __getitem__(self, key):
+        window = self._window(key)
+        if window is None:
+            return self.materialize()[key]
+        return self._evaluate(self._parent[window], window)
+
+    def materialize(self):
+        """
+        All heights, evaluated block by block: nothing but the result has
+        their size.
+
+        Returns
+        -------
+        heights : np.ndarray or np.ma.MaskedArray
+            Masked if any window is.
+        """
+        if type(self) is HeightsView:
+            parent = self._parent
+            return parent.materialize() if isinstance(parent, HeightsView) else parent
+        shape = self.shape
+        result = np.empty(shape, dtype=self.dtype)
+        mask = None
+        fill_value = None
+        rows = max(1, _VIEW_BLOCK_SIZE // max(1, int(np.prod(shape[1:]))))
+        for start in range(0, shape[0], rows):
+            block = self[start:start + rows]
+            result[start:start + rows] = np.ma.getdata(block)
+            if np.ma.isMaskedArray(block):
+                fill_value = block.fill_value
+                if np.ma.getmask(block) is not np.ma.nomask:
+                    if mask is None:
+                        mask = np.zeros(shape, dtype=bool)
+                    mask[start:start + rows] = np.ma.getmaskarray(block)
+        if fill_value is not None:
+            result = np.ma.masked_array(result, mask=np.ma.nomask if mask is None else mask)
+            result.fill_value = fill_value
+        return result
+
+    def __array__(self, dtype=None, copy=None):
+        """
+        All heights as a plain array, with NaN at undefined points.
+
+        Heights that are stored, have no undefined points and already have
+        the type asked for are returned as they are unless `copy` is true.
+        Anything else is a new array, which is an error if `copy` is false.
+        """
+        view = self
+        while type(view) is HeightsView and isinstance(view._parent, HeightsView):
+            view = view._parent
+        heights = self.materialize()
+        # Whether `heights` is an array of its own rather than the stored one
+        new = type(view) is not HeightsView
+        if np.ma.isMaskedArray(heights):
+            heights = np.ma.filled(heights.astype(float), np.nan)
+            new = True
+        result = np.asarray(heights, dtype=dtype)
+        if not new and np.may_share_memory(result, heights):
+            return result.copy() if copy else result
+        if copy is False:
+            raise ValueError("These heights are evaluated, have undefined points or are of another type: they "
+                             "cannot be turned into an array without a copy.")
+        return result
+
+
+class _ScaledHeights(HeightsView):
+    """Heights times a factor"""
+
+    def __init__(self, parent, factor):
+        super().__init__(parent)
+        self._factor = factor
+
+    @property
+    def dtype(self):
+        # That of a window, whatever the types of heights and factor are: an
+        # empty window is scaled, since masked heights are not promoted as
+        # plain ones are
+        return (self._factor * self._parent[(slice(0, 0),) * self.ndim]).dtype
+
+    def _evaluate(self, block, key):
+        return self._factor * block
+
+
 class UniformLineScan(AbstractTopography, UniformTopographyInterface):
     """
     Line scan that lives on a uniform one-dimensional grid.
@@ -182,6 +330,14 @@ class UniformLineScan(AbstractTopography, UniformTopographyInterface):
             if not fname.endswith(".gz"):
                 fname = fname + ".gz"
         np.savetxt(fname, self.heights())
+
+    def heights_view(self):
+        """
+        The heights as an array that is evaluated window by window, see
+        :class:`HeightsView`. This object owns its heights: nothing is
+        computed.
+        """
+        return HeightsView(self.heights())
 
     def squeeze(self):
         """Return this object; it already owns its data."""
@@ -505,6 +661,14 @@ class Topography(AbstractTopography, UniformTopographyInterface):
     def communicator(self):
         return self._communicator
 
+    def heights_view(self):
+        """
+        The heights as an array that is evaluated window by window, see
+        :class:`HeightsView`. This object owns its heights: nothing is
+        computed.
+        """
+        return HeightsView(self.heights())
+
     def squeeze(self):
         """Return this object; it already owns its data."""
         return self
@@ -591,6 +755,14 @@ class DecoratedUniformTopography(DecoratedTopography, UniformTopographyInterface
             return self.positions(**kwargs), self.heights()
         else:
             return (*self.positions(**kwargs), self.heights())
+
+    def heights_view(self):
+        """
+        The heights as an array that is evaluated window by window, see
+        :class:`HeightsView`. A pipeline step that cannot compute a window of
+        its heights on its own (this default) evaluates all of them here.
+        """
+        return HeightsView(self.heights())
 
     def squeeze(self):
         """
@@ -690,6 +862,20 @@ class ScaledUniformTopography(DecoratedUniformTopography):
             # Nothing to rescale: no copy of the heights
             return self.parent_topography.heights()
         return factor * self.parent_topography.heights()
+
+    def heights_view(self):
+        """
+        The rescaled heights as an array that is evaluated window by window,
+        see :class:`HeightsView`.
+        """
+        if getattr(type(self), "heights") is not ScaledUniformTopography.heights:
+            # A subclass that computes its heights differently
+            return super().heights_view()
+        heights = self.parent_topography.heights_view()
+        factor = self.height_scale_factor
+        if factor == 1:
+            return heights
+        return _ScaledHeights(heights, factor)
 
 
 class StaticallyScaledUniformTopography(ScaledUniformTopography):

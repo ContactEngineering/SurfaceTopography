@@ -65,7 +65,7 @@ def _blocks(data):
     `_WRITE_BLOCK_SIZE` values"""
     if len(data) == 0:
         return []
-    rows = max(1, _WRITE_BLOCK_SIZE // max(1, data[0].size))
+    rows = max(1, _WRITE_BLOCK_SIZE // max(1, int(np.prod(data.shape[1:]))))
     return [slice(i, i + rows) for i in range(0, len(data), rows)]
 
 
@@ -551,8 +551,9 @@ def write_nc_uniform(topography, fobj, format=None):
 
         # Block by block: filling the undefined points and the conversion to
         # the byte order of the file then need the memory of a block, not of
-        # the heights of the process
-        h = topography.heights()
+        # the heights of the process. The heights are evaluated block by
+        # block, too: those of the last pipeline steps do not exist as a whole
+        h = topography.heights_view()
         blocks = _blocks(h)
         nb_blocks = len(blocks)
         if decomposed:
