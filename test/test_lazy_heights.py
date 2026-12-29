@@ -206,3 +206,25 @@ def test_writing_a_detrended_map_does_not_hold_its_heights(masked, monkeypatch):
         # scaled and the detrended heights would be two more copies.
         peak = _peak(lambda: t.to_zarr_pyramid(os.path.join(directory, "heights.ozx"), tile_size=64, shard_tiles=2))
         assert peak < 1.1 * heights.nbytes
+
+
+def test_array_of_lazy_heights_honors_copy():
+    stored = np.random.default_rng(3).standard_normal((6, 5))
+    lazy = Topography(stored, (1, 1)).lazy_heights()
+    # Stored heights: shared unless a copy is asked for
+    assert np.shares_memory(lazy.__array__(), stored)
+    assert np.shares_memory(lazy.__array__(copy=False), stored)
+    copy = lazy.__array__(copy=True)
+    assert not np.shares_memory(copy, stored)
+    np.testing.assert_array_equal(copy, stored)
+    with pytest.raises(ValueError):
+        lazy.__array__(dtype=np.float32, copy=False)
+    assert lazy.__array__(dtype=np.float32).dtype == np.float32
+    # Evaluated heights and heights with undefined points are new arrays
+    evaluated = Topography(stored, (1, 1)).detrend("curvature").lazy_heights()
+    np.testing.assert_allclose(evaluated.__array__(copy=True), np.asarray(evaluated))
+    with pytest.raises(ValueError):
+        evaluated.__array__(copy=False)
+    masked = np.ma.masked_array(stored, mask=stored > 1)
+    with pytest.raises(ValueError):
+        Topography(masked, (1, 1)).lazy_heights().__array__(copy=False)

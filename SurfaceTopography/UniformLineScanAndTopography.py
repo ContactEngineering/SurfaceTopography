@@ -147,11 +147,29 @@ class LazyHeights:
         return result
 
     def __array__(self, dtype=None, copy=None):
-        """All heights as a plain array, with NaN at undefined points."""
+        """
+        All heights as a plain array, with NaN at undefined points.
+
+        Heights that are stored, have no undefined points and already have
+        the type asked for are returned as they are unless `copy` is true.
+        Anything else is a new array, which is an error if `copy` is false.
+        """
+        lazy = self
+        while type(lazy) is LazyHeights and isinstance(lazy._parent, LazyHeights):
+            lazy = lazy._parent
         heights = self.materialize()
+        # Whether `heights` is an array of its own rather than the stored one
+        new = type(lazy) is not LazyHeights
         if np.ma.isMaskedArray(heights):
             heights = np.ma.filled(heights.astype(float), np.nan)
-        return np.asarray(heights, dtype=dtype)
+            new = True
+        result = np.asarray(heights, dtype=dtype)
+        if not new and np.may_share_memory(result, heights):
+            return result.copy() if copy else result
+        if copy is False:
+            raise ValueError("These heights are evaluated, have undefined points or are of another type: they "
+                             "cannot be turned into an array without a copy.")
+        return result
 
 
 class _ScaledHeights(LazyHeights):
