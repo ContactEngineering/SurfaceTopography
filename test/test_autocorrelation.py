@@ -29,6 +29,7 @@ Tests for autocorrelation function analysis
 """
 
 import os
+import tracemalloc
 
 import numpy as np
 import pytest
@@ -45,6 +46,7 @@ from SurfaceTopography import (
 )
 from SurfaceTopography.Generation import fourier_synthesis
 from SurfaceTopography.Nonuniform.Autocorrelation import height_height_autocorrelation
+from SurfaceTopography.Uniform import Autocorrelation
 
 pytestmark = serial_only
 
@@ -398,3 +400,51 @@ def test_large_container_mixed(plot=True):
         import matplotlib.pyplot as plt
         plt.loglog(d, s, 'kx-')
         plt.show()
+
+
+@pytest.mark.parametrize("periodic", [True, False])
+@pytest.mark.parametrize("undefined", [False, True])
+def test_blocks_leave_autocorrelation_unchanged(periodic, undefined, monkeypatch):
+    h = np.random.default_rng(6).normal(size=(41, 30)).cumsum(axis=0)
+    if undefined:
+        h = np.ma.masked_array(h, mask=np.random.default_rng(7).random(h.shape) < 0.1)
+    t = Topography(h, (4.1, 3.0), periodic=periodic)
+    r, A, A_xy = t.autocorrelation_from_area(return_map=True, reliable=False)
+    _, A_profile = t.autocorrelation_from_profile(resampling_method=None, reliable=False)
+
+    # Average over pairs of points, for a few distance vectors
+    for k, l in [(0, 1), (3, 0), (5, 7), (20, 14)]:
+        if periodic:
+            differences = np.roll(h, (-k, -l), axis=(0, 1)) - h
+            if undefined:
+                differences = np.ma.masked_array(differences, mask=np.roll(h.mask, (-k, -l), axis=(0, 1)) | h.mask)
+        else:
+            differences = h[k:, l:] - h[:h.shape[0] - k, :h.shape[1] - l]
+        np.testing.assert_allclose(A_xy[k, l], np.mean(differences ** 2) / 2)
+
+    # Blocks of a few rows or columns
+    monkeypatch.setattr(Autocorrelation, "_nb_block_pts", 200)
+    r2, A2, A_xy2 = t.autocorrelation_from_area(return_map=True, reliable=False)
+    _, A_profile2 = t.autocorrelation_from_profile(resampling_method=None, reliable=False)
+    np.testing.assert_allclose(r2, r)
+    np.testing.assert_allclose(A2, A)
+    np.testing.assert_allclose(A_xy2, A_xy, atol=1e-12 * A_xy.max())
+    np.testing.assert_allclose(A_profile2, A_profile, atol=1e-12 * A_profile.max())
+
+
+@pytest.mark.parametrize("periodic, undefined, limit", [(True, False, 2), (False, False, 3), (False, True, 8)])
+def test_memory_of_autocorrelation(periodic, undefined, limit):
+    """Peak memory beyond the heights, in multiples of the heights"""
+    h = np.random.default_rng(8).normal(size=(2048, 2048))
+    if undefined:
+        h = np.ma.masked_array(h, mask=h > 2)
+    t = Topography(h, (1.0, 1.0), periodic=periodic)
+    for function in [t.autocorrelation_from_area, t.autocorrelation_from_profile]:
+        tracemalloc.start()
+        try:
+            function(reliable=False)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        # Blocks take a fixed amount of memory (a few arrays of 16 MB)
+        assert peak < limit * h.nbytes + 2 ** 26

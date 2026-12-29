@@ -141,29 +141,35 @@ def bin_average(collocation_points, bin_edges, x, values, weights=None, communic
         Variance of the data within each bin (not the variance of the
         mean). Bins without data are masked.
     """
-    # Find bin index
+    sums = _bin_sums(bin_edges, x, values, weights)
+    if communicator is not None:
+        from NuMPI import MPI
+        sums = communicator.allreduce(sums, op=MPI.SUM)
+    return _bin_average_from_sums(collocation_points, sums)
+
+
+def _bin_sums(bin_edges, x, values, weights=None):
+    """
+    Number of data points (or their total weight) and sums of `values`,
+    `values` squared and `x` in each bin, as an array with four rows. The
+    first and last entry of each row belong to data points outside the bins.
+    """
     bin_index = np.searchsorted(bin_edges, x)
-
-    def bin_sum(weights_of_points):
-        sums = np.bincount(bin_index, weights=weights_of_points, minlength=len(bin_edges) + 1)
-        if communicator is not None:
-            from NuMPI import MPI
-            sums = communicator.allreduce(sums, op=MPI.SUM)
-        return sums
-
-    # Compute averages within bins
     if weights is None:
-        number_of_data_points = bin_sum(None)
-        weights = 1
+        weighted = [None, values, values ** 2, x]
     else:
-        number_of_data_points = bin_sum(weights)
-    number_of_data_points1 = np.where(number_of_data_points == 0, np.ones_like(number_of_data_points),
-                                      number_of_data_points)
-    resampled_values = bin_sum(weights * values) / number_of_data_points1
-    resampled_variance = bin_sum(weights * values ** 2) / number_of_data_points1 - resampled_values ** 2
+        weighted = [weights, weights * values, weights * values ** 2, weights * x]
+    return np.array([np.bincount(bin_index, weights=w, minlength=len(bin_edges) + 1) for w in weighted], dtype=float)
 
-    # Resample collocation points as average of the distances in each bin
-    resampled_collocation_points = bin_sum(weights * x) / number_of_data_points1
+
+def _bin_average_from_sums(collocation_points, sums):
+    """Averages in bins from the sums of `_bin_sums`, returned as by `bin_average`."""
+    number_of_data_points = sums[0]
+    # Compute averages within bins; collocation points are resampled as
+    # average of the distances in each bin
+    resampled_values, resampled_squares, resampled_collocation_points = \
+        sums[1:] / np.where(number_of_data_points == 0, 1, number_of_data_points)
+    resampled_variance = resampled_squares - resampled_values ** 2
 
     # We discard the final element as it contains data points outside our binned region
     resampled_collocation_points = resampled_collocation_points[1:-1]
@@ -327,12 +333,27 @@ def resample_radial(data, physical_sizes=None, collocation='log', nb_points=None
         x = sx / nx * x
         y = sy / ny * y
         min_radius = max(min(sx / nx, sy / ny), min_radius)
-    radius = np.sqrt((x ** 2).reshape(-1, 1) + (y ** 2).reshape(1, -1))
+    x_sq, y_sq = x ** 2, y ** 2
     if max_radius is None:
-        max_radius = np.max(radius)
+        max_radius = np.sqrt(np.max(x_sq) + np.max(y_sq))
+    if min_radius >= max_radius:
+        raise NoReliableDataError('Dataset contains no reliable data.')
+    if method != 'bin-average':
+        raise ValueError(f"Unknown resampling method '{method}'.")
 
-    # Masked entries do not contribute to the average
-    defined = ~np.ma.getmaskarray(data)
-    return resample(radius[defined], np.ma.getdata(data)[defined], collocation=collocation, nb_points=nb_points,
-                    min_value=min_radius, max_value=max_radius, nb_points_per_decade=nb_points_per_decade,
-                    method=method)
+    collocation_points, bin_edges = make_grid(collocation, min_radius, max_radius, nb_points=nb_points,
+                                              nb_points_per_decade=nb_points_per_decade)
+
+    # Sum block by block, as the radii and bin indices of all grid points
+    # need several times the memory of the data
+    sums = np.zeros((4, len(bin_edges) + 1))
+    nb_rows = max(1, 2 ** 18 // ny)
+    for start in range(0, nx, nb_rows):
+        rows = slice(start, start + nb_rows)
+        radius = np.sqrt(x_sq[rows].reshape(-1, 1) + y_sq.reshape(1, -1))
+        # Masked entries do not contribute to the average
+        defined = ~np.ma.getmaskarray(data[rows])
+        sums += _bin_sums(bin_edges, radius[defined], np.ma.getdata(data[rows])[defined])
+
+    collocation_points, resampled_values, resampled_variance = _bin_average_from_sums(collocation_points, sums)
+    return collocation_points, bin_edges, resampled_values, resampled_variance
