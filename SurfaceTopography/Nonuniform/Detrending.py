@@ -163,6 +163,23 @@ class DetrendedNonuniformTopography(DecoratedNonuniformTopography):
         'mad-curvature': lambda self: self.parent_topography.mad_polyfit(2),
     }
 
+    @property
+    def _processing_step_name(self):
+        if len(self._coeffs) == 1:
+            return "offset removal"
+        if self._detrend_mode == "slope":
+            return "tilt removal"
+        if self.dim == 2 and len(self._coeffs) == 3:
+            return "plane fit"
+        return "polynomial levelling"
+
+    def _processing_step_parameters(self):
+        return {
+            "detrend_mode": self._detrend_mode,
+            "order": {1: 0, 2: 1, 3: 1 if self.dim == 2 else 2, 6: 2}.get(len(self._coeffs)),
+            "coefficients": self._coeffs,
+        }
+
     def __init__(self, topography, detrend_mode='height', coeffs=None, info={}):
         r"""
         Parameters

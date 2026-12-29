@@ -67,6 +67,7 @@ print(n.physical_sizes, n.x_range)  # (3.0,) (0.0, 3.0)
 | `info` | metadata dictionary |
 | `pipeline()` | list of objects from the data source to this object |
 | `squeeze()` | evaluate the pipeline into a data-owning object |
+| `processing_steps` | [steps this package applied](#processing-steps-of-this-package) to the heights |
 | `communicator` | MPI communicator |
 
 Uniform topographies additionally have `pixel_size`, `area_per_pt`,
@@ -265,6 +266,35 @@ JSON-serializable. The module also contains `step`, `processing` and
 | Zygo MetroPro | tilt bias removal, discontinuity and pre-connect filters |
 
 Other readers report no processing information.
+
+### Processing steps of this package
+
+`info["processing"]` reports what the file says was done to the data before it
+was stored. What *this package* did to the heights since then is listed by the
+property `processing_steps`:
+
+```python
+t = read_topography("map.nc").fill_undefined_data(0.0).detrend("curvature")
+t.processing_steps
+# [{'name': 'interpolation', 'applied_by': 'software', 'software': 'SurfaceTopography',
+#   'parameters': {'method': 'constant', 'fill_value': 0.0}},
+#  {'name': 'polynomial levelling', 'applied_by': 'software', 'software': 'SurfaceTopography',
+#   'parameters': {'detrend_mode': 'curvature', 'order': 2, 'coefficients': [...]}}]
+```
+
+- The entries have the shape of those of `info["processing"]["steps"]`, with
+  names from the same vocabulary, so both lists can be shown as one history.
+- The list is computed from the [pipeline](#pipelines) on access: every
+  pipeline step contributes one entry with its current parameters (detrending
+  reports its mode and the fitted coefficients). Steps without a name in the
+  vocabulary are `"other"`, with the operation in `parameters`.
+- `squeeze()` stores the list with the heights it returns, and `to_netcdf`
+  writes it to the file (attribute `processing_steps`), from where the reader
+  restores it. The list is therefore the same whether, where and how often a
+  pipeline was squeezed, and steps added later are appended. Pickling keeps
+  it, too.
+- A topography constructed from an array, or read from a file of another
+  format, starts with an empty list.
 
 ## Analysis and pipeline functions
 

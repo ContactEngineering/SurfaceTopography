@@ -96,6 +96,9 @@ def pipeline_function(parent):
                 self._args = args
                 self._kwargs = kwargs
 
+            def _processing_step_parameters(self):
+                return {"operation": func.__name__, "args": list(self._args), "kwargs": self._kwargs}
+
             def __getstate__(self):
                 """ is called and the returned object is pickled as the contents for
                     the instance

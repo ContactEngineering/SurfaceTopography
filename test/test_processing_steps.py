@@ -1,0 +1,247 @@
+#
+# Copyright 2026 Lars Pastewka
+#
+# ### MIT license
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+#
+
+"""
+Tests of `processing_steps`, the list of what this package did to the heights
+"""
+
+import io
+import itertools
+import json
+import pickle
+
+import numpy as np
+import pytest
+
+from SurfaceTopography import (NonuniformLineScan, Topography, UniformLineScan,
+                               read_topography)
+from SurfaceTopography.Metadata import ProcessingStepModel
+
+
+def make_topography():
+    rng = np.random.default_rng(7)
+    x, y = np.mgrid[:19, :23]
+    heights = 0.3 * x + 0.1 * y + 0.01 * x * x + rng.standard_normal((19, 23))
+    heights = np.ma.masked_array(heights, mask=rng.random(heights.shape) < 0.05)
+    return Topography(heights, (2.0, 3.0), unit="um")
+
+
+#: A chain of pipeline steps A, B, C
+CHAIN = [
+    lambda t: t.fill_undefined_data(0.0),
+    lambda t: t.detrend("curvature"),
+    lambda t: t.to_unit("nm"),
+]
+
+
+def run(topography, squeeze_after=()):
+    """Apply `CHAIN`, squeezing after the steps whose index is listed (-1 is
+    before the first, an index twice squeezes twice)"""
+    for _ in range(squeeze_after.count(-1)):
+        topography = topography.squeeze()
+    for i, step in enumerate(CHAIN):
+        topography = step(topography)
+        for _ in range(squeeze_after.count(i)):
+            topography = topography.squeeze()
+    return topography
+
+
+def test_no_steps_for_data_that_was_passed_in():
+    assert make_topography().processing_steps == []
+    assert UniformLineScan(np.arange(5.0), 1.0).processing_steps == []
+    assert NonuniformLineScan(np.arange(5.0), np.arange(5.0)).processing_steps == []
+
+
+def test_steps_of_a_live_pipeline():
+    steps = run(make_topography()).processing_steps
+    assert [step["name"] for step in steps] == ["interpolation", "polynomial levelling", "other"]
+    for step in steps:
+        # The entries have the shape of those of `info["processing"]["steps"]`
+        assert ProcessingStepModel(**step).model_dump(exclude_none=True) == step
+        assert step["applied_by"] == "software"
+        assert step["software"] == "SurfaceTopography"
+    assert steps[0]["parameters"] == {"method": "constant", "fill_value": 0.0}
+    assert steps[1]["parameters"]["detrend_mode"] == "curvature"
+    assert steps[1]["parameters"]["order"] == 2
+    assert len(steps[1]["parameters"]["coefficients"]) == 6
+    assert steps[2]["parameters"]["operation"] == "scaling"
+    assert steps[2]["parameters"]["unit"] == "nm"
+    assert steps[2]["parameters"]["height_scale_factor"] == pytest.approx(1000)
+    # Plain data
+    assert json.loads(json.dumps(steps)) == steps
+    # The list is a copy
+    steps.clear()
+    assert len(run(make_topography()).processing_steps) == 3
+
+
+def assert_same_steps(steps, reference):
+    assert [step["name"] for step in steps] == [step["name"] for step in reference]
+    for step, ref in zip(steps, reference):
+        coeffs = step["parameters"].pop("coefficients", None)
+        ref_coeffs = ref["parameters"].pop("coefficients", None)
+        assert step == ref
+        if ref_coeffs is not None:
+            np.testing.assert_allclose(coeffs, ref_coeffs, rtol=1e-9, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "squeeze_after",
+    [c for n in range(1, 4) for c in itertools.combinations_with_replacement([-1, 0, 1, 2], n)][:25],
+)
+def test_squeezing_anywhere_gives_the_same_steps(squeeze_after):
+    reference = run(make_topography())
+    squeezed = run(make_topography(), squeeze_after)
+    assert_same_steps(squeezed.processing_steps, reference.processing_steps)
+    np.testing.assert_allclose(squeezed.heights(), reference.heights())
+
+
+def test_squeezing_twice_does_not_duplicate():
+    t = run(make_topography())
+    once = t.squeeze()
+    twice = once.squeeze().squeeze()
+    assert once.processing_steps == t.processing_steps
+    assert twice.processing_steps == t.processing_steps
+    # A squeezed topography has no pipeline, and its steps are stored
+    assert once.pipeline() == [once]
+
+
+@pytest.mark.parametrize("squeeze", [False, True])
+def test_netcdf_round_trip_and_steps_added_afterwards(squeeze):
+    t = CHAIN[1](CHAIN[0](make_topography()))
+    steps = t.processing_steps
+    if squeeze:
+        t = t.squeeze()
+    stream = io.BytesIO()
+    # Writing evaluates the heights: the file has the steps either way
+    t.to_netcdf(stream)
+    stream.seek(0)
+    read = read_topography(stream)
+    assert read.processing_steps == steps
+    # What the file says about its own history is kept apart
+    assert "processing_steps" not in read.info
+
+    later = CHAIN[2](read)
+    assert_same_steps(later.processing_steps, run(make_topography()).processing_steps)
+    assert_same_steps(later.squeeze().processing_steps, run(make_topography()).processing_steps)
+
+
+def test_file_without_steps():
+    stream = io.BytesIO()
+    make_topography().to_netcdf(stream)
+    stream.seek(0)
+    assert read_topography(stream).processing_steps == []
+
+
+@pytest.mark.parametrize("squeeze", [False, True])
+def test_pickling(squeeze):
+    t = CHAIN[1](CHAIN[0](make_topography()))
+    if squeeze:
+        t = t.squeeze()
+    unpickled = pickle.loads(pickle.dumps(t))
+    assert unpickled.processing_steps == t.processing_steps
+    assert_same_steps(CHAIN[2](unpickled).processing_steps, run(make_topography()).processing_steps)
+
+
+def test_detrend_coefficients_are_those_fitted_at_the_time():
+    t = make_topography().fill_undefined_data(0.0)
+    first = t.detrend("curvature")
+    coefficients = list(first.coeffs)
+    squeezed = first.squeeze()
+    # A second detrend finds (almost) nothing left; it is a second entry
+    second = squeezed.detrend("height")
+    steps = second.processing_steps
+    assert [step["name"] for step in steps] == ["interpolation", "polynomial levelling", "plane fit"]
+    np.testing.assert_allclose(steps[1]["parameters"]["coefficients"], coefficients)
+    assert steps[2]["parameters"]["order"] == 1
+    assert np.abs(steps[2]["parameters"]["coefficients"]).max() < 1e-8 * np.abs(coefficients).max()
+
+
+def test_changing_the_mode_of_a_live_step_changes_its_entry():
+    t = make_topography().fill_undefined_data(0.0).detrend("center")
+    step = t.processing_steps[-1]
+    assert step["name"] == "offset removal"
+    assert step["parameters"]["detrend_mode"] == "center"
+    t.detrend_mode = "height"
+    step = t.processing_steps[-1]
+    assert step["name"] == "plane fit"
+    assert step["parameters"]["detrend_mode"] == "height"
+    assert len(step["parameters"]["coefficients"]) == 3
+
+
+def test_line_scans():
+    t = UniformLineScan(np.arange(10.0) ** 2, 1.0, unit="um").detrend("height")
+    assert [step["name"] for step in t.processing_steps] == ["polynomial levelling"]
+    assert t.squeeze().processing_steps == t.processing_steps
+
+    t = NonuniformLineScan(np.arange(10.0), np.arange(10.0) ** 2, unit="um").detrend("center").to_unit("nm")
+    assert [step["name"] for step in t.processing_steps] == ["offset removal", "other"]
+    assert t.squeeze().processing_steps == t.processing_steps
+    stream = io.BytesIO()
+    t.to_netcdf(stream)
+    stream.seek(0)
+    assert read_topography(stream).processing_steps == t.processing_steps
+
+
+def test_generic_pipeline_function_and_other_steps():
+    t = make_topography().fill_undefined_data(0.0)
+    step = t.scale(2.0).processing_steps[-1]
+    assert step["parameters"]["height_scale_factor"] == 2.0
+    step = t.transpose().processing_steps[-1]
+    assert step == {"name": "other", "applied_by": "software", "software": "SurfaceTopography",
+                    "parameters": {"operation": "transposition"}}
+    step = t.window().processing_steps[-1]
+    assert step["name"] == "filter"
+    assert step["parameters"]["type"] == "window"
+    periodic = Topography(np.random.default_rng(1).random((16, 16)), (2.0, 2.0), periodic=True)
+    step = periodic.shortcut(cutoff_wavelength=0.5).processing_steps[-1]
+    assert step["name"] == "filter"
+    assert step["parameters"]["type"] == "short cut"
+    assert step["parameters"]["cutoff_wavelength"] == 0.5
+    step = t.scan_line_align().processing_steps[-1]
+    assert step["name"] == "line fit"
+    assert json.loads(json.dumps(periodic.filter(lambda q: q < 1).processing_steps[-1]))["parameters"]["type"] \
+        == "Fourier filter"
+
+
+def test_pipeline_function_reports_its_name_and_arguments():
+    from SurfaceTopography.Pipeline import pipeline_function
+    from SurfaceTopography.UniformLineScanAndTopography import DecoratedUniformTopography
+
+    @pipeline_function(DecoratedUniformTopography)
+    def multiply_heights(topography, factor, offset=0.0):
+        return topography.heights() * factor + offset
+
+    t = multiply_heights(make_topography(), 3, offset=np.float64(1.5))
+    assert t.processing_steps[-1]["parameters"] == {
+        "operation": "multiply_heights", "args": [3], "kwargs": {"offset": 1.5}}
+
+
+def test_superposition_names_the_steps_of_the_second_topography():
+    a = make_topography().fill_undefined_data(0.0)
+    b = make_topography().fill_undefined_data(1.0).detrend("center")
+    steps = a.superpose(b).processing_steps
+    assert [step["name"] for step in steps] == ["interpolation", "other"]
+    assert steps[-1]["parameters"]["operation"] == "superposition"
+    assert [step["name"] for step in steps[-1]["parameters"]["processing_steps"]] == [
+        "interpolation", "offset removal"]

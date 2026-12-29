@@ -600,7 +600,7 @@ class DecoratedUniformTopography(DecoratedTopography, UniformTopographyInterface
         communicator.
         """
         if self.is_domain_decomposed:
-            return Topography(
+            squeezed = Topography(
                 self.heights(),
                 self.physical_sizes,
                 periodic=self.is_periodic,
@@ -611,8 +611,8 @@ class DecoratedUniformTopography(DecoratedTopography, UniformTopographyInterface
                 subdomain_locations=self.subdomain_locations,
                 communicator=self.communicator,
             )
-        if self.dim == 1:
-            return UniformLineScan(
+        elif self.dim == 1:
+            squeezed = UniformLineScan(
                 self.heights(),
                 self.physical_sizes,
                 periodic=self.is_periodic,
@@ -620,19 +620,29 @@ class DecoratedUniformTopography(DecoratedTopography, UniformTopographyInterface
                 unit=self.unit,
             )
         else:
-            return Topography(
+            squeezed = Topography(
                 self.heights(),
                 self.physical_sizes,
                 periodic=self.is_periodic,
                 info=self.info,
                 unit=self.unit,
             )
+        # The new object owns the heights that the whole pipeline produced
+        return squeezed._store_processing_steps(self.processing_steps)
 
 
 class ScaledUniformTopography(DecoratedUniformTopography):
     """Convert heights and positions to a different length unit."""
 
     _supports_domain_decomposition = True
+
+    def _processing_step_parameters(self):
+        return {
+            "operation": "scaling",
+            "unit": self.unit,
+            "height_scale_factor": self.height_scale_factor,
+            "position_scale_factor": self.position_scale_factor,
+        }
 
     def __init__(self, topography, unit=None, info={}):
         """
@@ -750,6 +760,9 @@ class TransposedUniformTopography(DecoratedUniformTopography):
     Transposed topography: exchanges the x- and y-axes.
     """
 
+    def _processing_step_parameters(self):
+        return {"operation": "transposition"}
+
     def __init__(self, topography, info={}):
         """
         Parameters
@@ -813,6 +826,9 @@ class TranslatedTopography(DecoratedUniformTopography):
     """
 
     name = "translated_topography"
+
+    def _processing_step_parameters(self):
+        return {"operation": "translation", "offset": self._offset}
 
     def __init__(self, topography, offset=(0, 0), info={}):
         """
@@ -890,6 +906,14 @@ class CompoundTopography(DecoratedUniformTopography):
     _supports_domain_decomposition = True
 
     name = "compound_topography"
+
+    def _processing_step_parameters(self):
+        # The heights of a second topography are added; its own steps are
+        # part of the parameters
+        return {
+            "operation": "superposition",
+            "processing_steps": self.parent_topography_b.processing_steps,
+        }
 
     def __init__(self, topography_a, topography_b, info={}):
         """

@@ -172,11 +172,19 @@ class DecoratedNonuniformTopography(DecoratedTopography, NonuniformLineScanInter
         """
         return NonuniformLineScan(
             self.positions(), self.heights(), info=self.info, unit=self.unit
-        )
+        )._store_processing_steps(self.processing_steps)
 
 
 class ScaledNonuniformTopography(DecoratedNonuniformTopography):
     """Convert heights and positions to a different length unit."""
+
+    def _processing_step_parameters(self):
+        return {
+            "operation": "scaling",
+            "unit": self.unit,
+            "height_scale_factor": self.height_scale_factor,
+            "position_scale_factor": self.position_scale_factor,
+        }
 
     def __init__(self, topography, unit, info={}):
         """

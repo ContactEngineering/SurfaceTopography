@@ -67,6 +67,11 @@ class ScanLineAlignedTopography(DecoratedUniformTopography):
     set to False, since the alignment process breaks periodicity.
     """
 
+    _processing_step_name = "line fit"
+
+    def _processing_step_parameters(self):
+        return {"direction": self._direction, "mode": self._mode, "order": self._degree}
+
     def __init__(self, topography, direction='x', mode='median', degree=1,
                  info={}):
         """

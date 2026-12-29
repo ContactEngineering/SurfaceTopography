@@ -30,13 +30,14 @@ analysis and pipeline functions.
 """
 
 import abc
+import copy
 from functools import update_wrapper, wraps
 
 import numpy as np
 from NuMPI import MPI
 from NuMPI.Tools import Reduction
 
-from .Metadata import InfoModel
+from .Metadata import InfoModel, ProcessingStepModel
 from .Support import doi
 from .Support.Deprecation import deprecated as deprecation_warning
 
@@ -83,6 +84,9 @@ class AbstractTopography(object):
         # We use a pydantic model to have validation of the info parameters
         self._info = InfoModel(**info)
         self._communicator = communicator
+        # Processing steps applied to the heights that this object stores
+        # (see `processing_steps`)
+        self._processing_steps = []
 
     def _function_registry(self):
         """
@@ -135,16 +139,53 @@ class AbstractTopography(object):
         Upon pickling, it is called and the returned object is pickled as the
         contents for the instance.
         """
-        return self._unit, self._info.model_dump(exclude_none=True)
+        return self._unit, self._info.model_dump(exclude_none=True), self._stored_processing_steps()
 
     def __setstate__(self, state):
         """
         Upon unpickling, it is called with the unpickled state.
         The argument `state` is the result of `__getstate__`.
         """
-        self._unit, info = state
+        # (States pickled before version 1.33 have no processing steps)
+        self._unit, info, *steps = state
         self._info = InfoModel(**info)
         self._communicator = MPI.COMM_WORLD
+        self._processing_steps = steps[0] if steps else []
+
+    def _stored_processing_steps(self):
+        return copy.deepcopy(self.__dict__.get("_processing_steps", []))
+
+    def _store_processing_steps(self, steps):
+        """
+        Record that the heights this object stores are the result of
+        `steps`. Used by `squeeze` and by readers of files that carry the
+        steps; returns this object.
+        """
+        self._processing_steps = [
+            ProcessingStepModel(**step).model_dump(exclude_none=True) for step in steps
+        ]
+        return self
+
+    @property
+    def processing_steps(self) -> list:
+        """
+        The processing steps that this package applied to the heights since
+        they were read from a file or passed in, in the order they were
+        applied. Each step is a dictionary with the entries of
+        :class:`SurfaceTopography.Metadata.ProcessingStepModel`: `name` (from
+        the vocabulary in `SurfaceTopography.IO.processing`), `applied_by`
+        (`"software"`), `software` (`"SurfaceTopography"`) and `parameters`.
+
+        The list is computed from the pipeline: it holds the steps stored
+        with the heights, followed by one entry for every pipeline step up
+        to this object. `squeeze()` stores the list with the new heights,
+        and `to_netcdf` writes it to the file, so that it is the same
+        whether or not, and wherever, a pipeline was squeezed.
+
+        What the instrument or its software did before, as far as the file
+        says, is in `info["processing"]` and is not repeated here.
+        """
+        return self._stored_processing_steps()
 
     @property
     @abc.abstractmethod
@@ -197,6 +238,30 @@ class AbstractTopography(object):
         return [self]
 
 
+def _plain(value):
+    """`value` as plain Python data that JSON can store: arrays become
+    lists, numpy scalars numbers, and anything else its name or `repr`"""
+    if isinstance(value, dict):
+        return {str(key): _plain(entry) for key, entry in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(entry) for entry in value]
+    if isinstance(value, np.ndarray):
+        if value.size > 64:
+            # Not a parameter to spell out
+            return f"array of shape {value.shape}"
+        return _plain(value.tolist())
+    if isinstance(value, np.generic):
+        return _plain(value.item())
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        # JSON has no infinity or NaN
+        return value if np.isfinite(value) else repr(value)
+    if callable(value):
+        return getattr(value, "__name__", repr(value))
+    return repr(value)
+
+
 class DecoratedTopography(AbstractTopography):
     """
     Base class of topographies with parent. Having a parent means that the
@@ -243,6 +308,33 @@ class DecoratedTopography(AbstractTopography):
         """
         superstate, self.parent_topography = state
         super().__setstate__(superstate)
+
+    #: Name of this pipeline step in `processing_steps`, from the vocabulary
+    #: of `SurfaceTopography.IO.processing`
+    _processing_step_name = "other"
+
+    def _processing_step_parameters(self) -> dict:
+        """
+        Parameters of this pipeline step for `processing_steps`. The default
+        names the operation after the class; derived classes report what
+        they do to the heights.
+        """
+        return {"operation": type(self).__name__}
+
+    def _processing_step(self):
+        """The entry of this pipeline step in `processing_steps`"""
+        return {
+            "name": self._processing_step_name,
+            "applied_by": "software",
+            "software": "SurfaceTopography",
+            "parameters": _plain(self._processing_step_parameters()),
+        }
+
+    @property
+    def processing_steps(self) -> list:
+        # Computed on access: a step whose parameters change (e.g.
+        # `detrend_mode`) reports the current ones
+        return self.parent_topography.processing_steps + [self._processing_step()]
 
     @property
     def info(self) -> dict:

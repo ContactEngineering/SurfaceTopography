@@ -233,6 +233,11 @@ def plot(topography, subplot_location=111, axes_in_grid_points=False):
 class FilledTopography(DecoratedUniformTopography):
     _supports_domain_decomposition = True
 
+    _processing_step_name = "interpolation"
+
+    def _processing_step_parameters(self):
+        return {"method": "constant", "fill_value": self.fill_value}
+
     def __init__(self, topography, fill_value=-np.inf, info={}):
         """
         masked (undefined) data is replaced with `fill_value`.
@@ -245,6 +250,13 @@ class FilledTopography(DecoratedUniformTopography):
         """
         super().__init__(topography, info=info)
         self.fill_value = fill_value
+
+    def __getstate__(self):
+        return super().__getstate__(), self.fill_value
+
+    def __setstate__(self, state):
+        superstate, self.fill_value = state
+        super().__setstate__(superstate)
 
     def heights(self):
         return np.ma.filled(
