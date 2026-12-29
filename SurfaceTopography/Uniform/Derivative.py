@@ -332,8 +332,9 @@ def _linear_interpolation_weights(shift):
     a fixed displacement `shift` (in pixels, one entry per dimension) from
     every grid point. The triangulation is that of `interpolate_linear`.
 
-    Offsets with zero weight are included: undefined data at any corner of
-    the interpolation element makes the interpolated height undefined.
+    Corners of the interpolation element that have zero weight are included.
+    The caller drops them: a height that does not enter the interpolated
+    value must not make it undefined.
     """
     base = np.floor(shift).astype(int)
     if len(shift) == 1:
@@ -511,10 +512,10 @@ def derivative(
 
     if interpolation in ("linear", "disable"):
         # Undefined data points become NaN, which propagates to all derivatives that involve them
-        heights = np.ma.filled(self.heights(), np.nan)
-        # The sum is finite only if all heights are (and needs no temporary array)
-        with np.errstate(invalid="ignore", over="ignore"):
-            all_finite = np.isfinite(np.sum(heights))
+        heights = self.heights()
+        if np.ma.isMaskedArray(heights):
+            # NaN needs floating-point heights
+            heights = np.ma.filled(heights.astype(np.result_type(heights.dtype, float), copy=False), np.nan)
     elif interpolation == "fourier":
         # Return FFT object (this will only be initialized once and reused in subsequent calls)
         fft = self.make_fft()
@@ -626,8 +627,9 @@ def derivative(
                     if stencil_value:
                         shift = (op.lbounds + stencil_coordinate) * s
                         for offset, weight in _linear_interpolation_weights(shift):
-                            # Points of zero weight only matter for spreading undefined data
-                            if weight != 0 or (interpolation == "linear" and not all_finite):
+                            # A height of zero weight does not enter the derivative; if it is undefined, the
+                            # derivative is not
+                            if weight != 0:
                                 terms[offset] = terms.get(offset, 0) + stencil_value * weight
                 # Heights are wrapped periodically; for nonperiodic data, only
                 # points that need no wrapping are computed

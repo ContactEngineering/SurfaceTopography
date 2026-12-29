@@ -541,21 +541,42 @@ def test_stencil_larger_than_the_data():
 
     t = Topography(t.heights(), (5.0, 6.0), periodic=False)
     dx, dy = t.derivative(1, scale_factor=13)
-    assert dx.size == dy.size == 0
+    # The stencils of both directions are stored on 2 x 2 points, which are trimmed in both directions
+    assert dx.shape == dy.shape == (0, 0)
 
 
 @pytest.mark.parametrize("interpolation", ["disable", "linear"])
-def test_undefined_point_makes_its_derivatives_undefined(interpolation):
+@pytest.mark.parametrize("dtype", [float, np.int32])
+def test_undefined_point_makes_its_derivatives_undefined(interpolation, dtype):
+    h = (100 * np.random.default_rng(4).random((8, 8))).astype(dtype)
+    mask = np.zeros_like(h, dtype=bool)
+    mask[4, 5] = True
+    # The value under the mask must not enter any derivative
+    h[4, 5] = 10000
+    t = Topography(np.ma.masked_array(h, mask=mask), (8.0, 8.0), periodic=True)
+    dx, dy = t.derivative(1, scale_factor=2, interpolation=interpolation)
+    # Exactly the derivatives that involve the undefined point are undefined
+    expected = np.zeros_like(mask)
+    expected[[4, 2], 5] = True
+    np.testing.assert_array_equal(np.ma.getmaskarray(dx), expected)
+    expected = np.zeros_like(mask)
+    expected[4, [5, 3]] = True
+    np.testing.assert_array_equal(np.ma.getmaskarray(dy), expected)
+    h = h.astype(float)
+    np.testing.assert_allclose(dx[6], (h[0] - h[6]) / 2)
+    assert abs(dx).max() < 100 and abs(dy).max() < 100
+
+
+def test_undefined_point_with_interpolated_heights():
     h = np.random.default_rng(4).random((8, 8))
     mask = np.zeros_like(h, dtype=bool)
     mask[4, 5] = True
     t = Topography(np.ma.masked_array(h, mask=mask), (8.0, 8.0), periodic=True)
-    dx, dy = t.derivative(1, scale_factor=2, interpolation=interpolation)
-    assert dx.mask[4, 5] and dx.mask[2, 5]
-    assert dy.mask[4, 5] and dy.mask[4, 3]
-    # Only the neighborhood of the undefined point is affected
-    assert dx.mask.sum() <= 6
-    np.testing.assert_allclose(dx[6], (h[0] - h[6]) / 2)
+    # dx is h(x + 1.5, y) - h(x, y); the heights at x + 1 and x + 2 are interpolated
+    (dx,), (dy,) = t.derivative(1, scale_factor=[(1.5, 1)])
+    expected = np.zeros_like(mask)
+    expected[[4, 3, 2], 5] = True
+    np.testing.assert_array_equal(np.ma.getmaskarray(dx), expected)
 
 
 def test_memory_of_derivative():
