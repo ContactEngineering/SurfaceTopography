@@ -456,6 +456,10 @@ class DetrendedUniformTopography(DecoratedUniformTopography):
         """
         x, y = _normalized_coordinates(self)
         result = np.empty(heights.shape, dtype=np.result_type(heights.dtype, float))
+        # The mask of the result: that of the heights and, where a
+        # coefficient is masked (slopes of a map without a defined
+        # derivative), of the polynomial
+        mask = None
         for rows in _row_blocks(heights.shape):
             block = heights[rows]
             bx = x[rows].reshape((-1, 1))
@@ -466,10 +470,14 @@ class DetrendedUniformTopography(DecoratedUniformTopography):
                 h0, m, n, mm, nn, mn = self._coeffs
                 block = block - h0 - m * bx - n * y - mm * (bx * bx) - nn * (y * y) - mn * (bx * y)
             result[rows] = np.ma.getdata(block)
-        if np.ma.isMaskedArray(heights):
-            mask = np.ma.getmask(heights)
-            return np.ma.masked_array(result, mask=mask if mask is np.ma.nomask else mask.copy(),
-                                      fill_value=heights.fill_value)
+            if np.ma.getmask(block) is not np.ma.nomask:
+                if mask is None:
+                    mask = np.zeros(heights.shape, dtype=bool)
+                mask[rows] = np.ma.getmaskarray(block)
+        if np.ma.isMaskedArray(heights) or mask is not None:
+            result = np.ma.masked_array(result, mask=np.ma.nomask if mask is None else mask)
+            if np.ma.isMaskedArray(heights):
+                result.fill_value = heights.fill_value
         return result
 
     def stringify_plane(self, fmt=lambda x: str(x)):

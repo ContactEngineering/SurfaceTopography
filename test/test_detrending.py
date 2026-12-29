@@ -111,6 +111,20 @@ def test_rank_deficient_fit(monkeypatch):
     np.testing.assert_allclose(slope, 0, atol=1e-10)
 
 
+@pytest.mark.parametrize("block_size", [1, 2**16])
+def test_masked_slopes_mask_the_heights(monkeypatch, block_size):
+    """Without a defined derivative, the mean slopes are masked and so is all of the detrended map"""
+    monkeypatch.setattr(Detrending, "_BLOCK_SIZE", block_size)
+    heights = np.ma.masked_array(_topography((8, 9)).heights(), mask=True)
+    heights.mask[3, 4] = False
+    detrended = Topography(heights, (2.0, 3.0)).detrend("slope").heights()
+    assert np.ma.getmaskarray(detrended).all()
+    # A masked map with defined slopes keeps its own mask
+    t = _topography(masked=True)
+    np.testing.assert_array_equal(np.ma.getmaskarray(t.detrend("slope").heights()),
+                                  np.ma.getmaskarray(t.heights()))
+
+
 @pytest.mark.parametrize("dtype", [np.int16, np.float32])
 def test_dtypes(dtype):
     heights = (100 * _topography().heights()).astype(dtype)

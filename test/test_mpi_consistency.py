@@ -186,6 +186,38 @@ def test_rank_deficient_polyfit(comm):
     np.testing.assert_allclose(decomposed.polyfit(1), serial.polyfit(1), rtol=1e-8, atol=1e-10)
 
 
+@pytest.mark.parametrize("deg", [1, 2])
+@pytest.mark.parametrize("rank_deficient", [False, True])
+def test_polyfit_in_blocks_with_unequal_numbers_of_points(comm, monkeypatch, deg, rank_deficient):
+    """Every process reduces its points block by block and the factors are
+    combined: the coefficients are those of the least-squares problem of all
+    points, also where the processes hold different numbers of them"""
+    from SurfaceTopography.Uniform import Detrending
+    monkeypatch.setattr(Detrending, "_BLOCK_SIZE", 50)
+    serial, _ = _serial_and_decomposed(comm, periodic=False)
+    nx, ny = serial.nb_grid_pts
+    x, y = np.meshgrid(np.arange(nx) / nx, np.arange(ny) / ny, indexing="ij")
+    heights = serial.heights() + 3 + 5 * x - 2 * y + 4 * x * x - y * y + 7 * x * y
+    # The fraction of undefined points grows along y, the direction of the
+    # decomposition; some subdomains may be left without points
+    mask = np.random.default_rng(3).random((nx, ny)) < 0.9 * y
+    mask[:, 3 * ny // 4:] = True
+    if rank_deficient:
+        # Points on a single line do not determine the slope across it; the
+        # cutoff of the singular values depends on the number of all points
+        mask[:] = True
+        mask[:, 1] = False
+    serial = serial.__class__(np.ma.masked_array(heights, mask=mask), serial.physical_sizes, unit=serial.unit)
+    fft = make_fft_engine(serial.nb_grid_pts, communicator=comm)
+    decomposed = serial.domain_decompose(fft.subdomain_locations, fft.nb_subdomain_grid_pts, communicator=comm)
+
+    columns = [np.ones_like(x), x, y] + ([x * x, y * y, x * y] if deg == 2 else [])
+    reference = np.linalg.lstsq(np.column_stack([c[~mask] for c in columns]), heights[~mask], rcond=None)[0]
+    scale = np.max(np.abs(reference))
+    np.testing.assert_allclose(decomposed.polyfit(deg), reference, rtol=1e-8, atol=1e-8 * scale)
+    np.testing.assert_allclose(serial.polyfit(deg), reference, rtol=1e-8, atol=1e-8 * scale)
+
+
 def test_window_is_local(comm):
     # The radial window of a decomposed topography has the size of the
     # subdomain and equals the corresponding part of the serial window
