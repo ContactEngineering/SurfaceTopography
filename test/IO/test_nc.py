@@ -23,7 +23,7 @@
 # SOFTWARE.
 #
 
-import os
+import io
 import tempfile
 
 import numpy as np
@@ -33,10 +33,11 @@ from NuMPI.FFT import make_fft_engine
 from NuMPI.Testing.Fixtures import serial_only
 from scipy.io import netcdf_file
 
-from SurfaceTopography.Exceptions import FileFormatMismatch
+from SurfaceTopography.Exceptions import CorruptFile, FileFormatMismatch
 from SurfaceTopography.Generation import fourier_synthesis
 from SurfaceTopography.IO import read_topography
 from SurfaceTopography.IO.NC import NCReader
+from SurfaceTopography.Support.UnitConversion import mangle_length_unit_utf8
 
 from .test_io import binary_example_file_list, explicit_physical_sizes
 
@@ -205,35 +206,36 @@ def test_netcdf_without_heights(tmp_path):
         NCReader(fn)
 
 
-@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("version", [1, 2, 5])
 @pytest.mark.parametrize("nb_record_variables", [0, 1, 2])
 @pytest.mark.parametrize("record_type", ["i1", "i2", "f8"])
-def test_netcdf3_data_end_netcdf_c(tmp_path, version, nb_record_variables, record_type):
-    # The NetCDF C library rounds `vsize` up to four bytes also for a single
-    # record variable, whose records are stored without padding
+def test_record_variables_netcdf_c(tmp_path, version, nb_record_variables, record_type):
+    # Files with variables along the unlimited (record) dimension are read.
+    # (The NetCDF C library rounds `vsize` up to four bytes also for a single
+    # record variable, whose records are stored without padding; sizes are
+    # computed from the dimensions.)
     netCDF4 = pytest.importorskip("netCDF4")
-    from SurfaceTopography.IO.NC import _netcdf3_data_end
     fn = str(tmp_path / "records.nc")
-    with netCDF4.Dataset(fn, "w", format="NETCDF3_CLASSIC" if version == 1 else "NETCDF3_64BIT_OFFSET") as nc:
+    formats = {1: "NETCDF3_CLASSIC", 2: "NETCDF3_64BIT_OFFSET", 5: "NETCDF3_64BIT_DATA"}
+    with netCDF4.Dataset(fn, "w", format=formats[version]) as nc:
         nc.createDimension("t", None)
         nc.createDimension("x", 5)
         nc.createVariable("heights", "f8", ("x",))[:] = np.arange(5.)
         for i in range(nb_record_variables):
             nc.createVariable(f"r{i}", record_type if i == 0 else "f8", ("t", "x"))[:] = np.ones((3, 5))
-    size = os.path.getsize(fn)
+    np.testing.assert_array_equal(NCReader(fn).topography(physical_sizes=(1.0,)).heights(), np.arange(5.))
+
+    # The last record is missing
     with open(fn, "rb") as f:
-        # Padding after the last values need not be present
-        assert size - 4 < _netcdf3_data_end(f) <= size
+        data = f.read()
     if nb_record_variables > 0:
-        NCReader(fn)  # Complete files are not rejected
+        with pytest.raises(CorruptFile, match="truncated"):
+            NCReader(io.BytesIO(data[:-10]))
 
 
 @pytest.mark.parametrize("version", [1, 2])
 @pytest.mark.parametrize("nb_record_variables", [0, 1, 2])
-def test_netcdf3_data_end(tmp_path, version, nb_record_variables):
-    # The end of the data computed from the header is the size of complete
-    # files, also with variables along the unlimited (record) dimension
-    from SurfaceTopography.IO.NC import _netcdf3_data_end
+def test_record_variables_scipy(tmp_path, version, nb_record_variables):
     fn = str(tmp_path / "records.nc")
     with netcdf_file(fn, "w", version=version) as nc:
         nc.createDimension("t", None)
@@ -241,8 +243,19 @@ def test_netcdf3_data_end(tmp_path, version, nb_record_variables):
         nc.createVariable("heights", "f8", ("x",))[:] = np.arange(5.)
         for i in range(nb_record_variables):
             nc.createVariable(f"r{i}", "i2" if i == 0 else "f8", ("t", "x"))[:] = np.ones((3, 5))
-    with open(fn, "rb") as f:
-        assert _netcdf3_data_end(f) == os.path.getsize(fn)
+    np.testing.assert_array_equal(NCReader(fn).topography(physical_sizes=(1.0,)).heights(), np.arange(5.))
+
+
+def test_truncated_file():
+    stream = io.BytesIO()
+    _topographies()["masked"].to_netcdf(stream)
+    data = stream.getvalue()
+    with pytest.raises(CorruptFile, match="truncated"):
+        NCReader(io.BytesIO(data[:-100]))
+    with pytest.raises(CorruptFile, match="truncated"):
+        NCReader(io.BytesIO(data[:50]))
+    with pytest.raises(TypeError, match="not a valid NetCDF 3 file"):
+        NCReader(io.BytesIO(b"something else" + data))
 
 
 def _topographies():
@@ -262,52 +275,118 @@ def _topographies():
 
 @serial_only
 @pytest.mark.parametrize("name", ["map", "detrended", "masked", "fortran", "line scan"])
-@pytest.mark.parametrize("block_size", [1, 100, 2**20])
-def test_streamed_variables_write_the_same_file(tmp_path, monkeypatch, name, block_size):
+@pytest.mark.parametrize("block_size", [1, 100])
+def test_blocks_write_the_same_file(monkeypatch, name, block_size):
     """
-    The heights are converted and written block by block as the file is
-    closed, instead of being assigned to scipy's variable, which holds a copy
-    of them and makes another to write it. The file is the same, byte for
-    byte.
+    The heights are converted and written block by block. The file does not
+    depend on the size of the blocks, a stream that cannot seek receives the
+    same bytes, and the stream is not closed.
     """
     from SurfaceTopography.IO import NC
 
     t = _topographies()[name]
+    reference = io.BytesIO()
+    t.to_netcdf(reference)
+    assert not reference.closed
+
+    class OneWayStream(io.RawIOBase):
+        data = b""
+
+        def writable(self):
+            return True
+
+        def write(self, data):
+            self.data += bytes(data)
+            return len(data)
+
     monkeypatch.setattr(NC, "_WRITE_BLOCK_SIZE", block_size)
-    t.to_netcdf(str(tmp_path / "streamed.nc"))
+    stream = OneWayStream()
+    t.to_netcdf(stream)
+    assert stream.data == reference.getvalue()
 
-    # As scipy writes a variable that was assigned its data
-    def assign(self, name, data):
-        self.variables[name][...] = data
-
-    monkeypatch.setattr(NC._SpecialNetCDFFile, "write_streamed", assign)
-    t.to_netcdf(str(tmp_path / "assigned.nc"))
-
-    with open(tmp_path / "streamed.nc", "rb") as f, open(tmp_path / "assigned.nc", "rb") as g:
-        assert f.read() == g.read()
-
-    read = read_topography(str(tmp_path / "streamed.nc"))
+    reference.seek(0)
+    read = read_topography(reference)
+    assert not reference.closed
     np.testing.assert_array_equal(np.ma.getmaskarray(read.heights()),
                                   np.ma.getmaskarray(t.heights()))
     np.testing.assert_array_equal(np.ma.filled(read.heights(), 0), np.ma.filled(t.heights(), 0))
+    assert read.physical_sizes == t.physical_sizes
+    assert read.unit == (None if t.unit is None else mangle_length_unit_utf8(t.unit))
+    assert read.is_periodic == t.is_periodic
+    assert read.info == t.info
 
 
 @serial_only
-def test_streamed_variables_without_scipy_internals(tmp_path, monkeypatch):
-    """Should scipy write its variables differently one day, the data is
-    assigned to the variable instead"""
-    from SurfaceTopography.IO import NC
+@pytest.mark.parametrize("name", ["map", "masked", "line scan"])
+@pytest.mark.parametrize("format", ["NETCDF3_CLASSIC", "NETCDF3_64BIT_OFFSET", "NETCDF3_64BIT_DATA", None])
+def test_other_libraries_read_our_files(tmp_path, name, format):
+    """scipy (as versions of this package up to 1.32 read the files) and
+    the netCDF library see the same heights and the same undefined points"""
+    t = _topographies()[name]
+    fn = str(tmp_path / "ours.nc")
+    kwargs = {} if format is None else {"format": format}
+    t.to_netcdf(fn, **kwargs)
+    mask = np.ma.getmaskarray(t.heights())
+    heights = np.ma.filled(t.heights(), 0)
 
+    if format != "NETCDF3_64BIT_DATA":  # scipy does not know CDF-5
+        with netcdf_file(fn, maskandscale=True, mmap=False) as nc:
+            h = nc.variables["heights"][...]
+            np.testing.assert_array_equal(np.ma.getmaskarray(h), mask)
+            np.testing.assert_array_equal(np.ma.filled(h, 0), heights)
+            if mask.any():
+                np.testing.assert_array_equal(nc.variables["mask"][...] != 0, mask)
+            assert float(nc.variables["x"].length) == t.physical_sizes[0]
+            assert nc.variables["x"].unit == t.unit.encode()
+
+    netCDF4 = pytest.importorskip("netCDF4")
+    with netCDF4.Dataset(fn) as nc:
+        assert nc.data_model == (format or "NETCDF3_64BIT_OFFSET")
+        h = nc["heights"][...]
+        np.testing.assert_array_equal(np.ma.getmaskarray(h), mask)
+        np.testing.assert_array_equal(np.ma.filled(h, 0), heights)
+
+    with pytest.raises(ValueError, match="Unknown NetCDF format"):
+        t.to_netcdf(fn, format="NETCDF4")
+
+
+def test_reads_files_of_earlier_versions(tmp_path):
+    """Up to version 1.32, scipy wrote the files with `maskandscale`: masked
+    heights hold the fill value of the masked array, which the attributes
+    `_FillValue` and `missing_value` name, next to the variable `mask`"""
     t = _topographies()["masked"]
-    t.to_netcdf(str(tmp_path / "streamed.nc"))
-    monkeypatch.setattr(NC, "_SCIPY_INTERNALS", NC._SCIPY_INTERNALS + ("_gone",))
-    t.to_netcdf(str(tmp_path / "assigned.nc"))
-    with open(tmp_path / "streamed.nc", "rb") as f, open(tmp_path / "assigned.nc", "rb") as g:
-        assert f.read() == g.read()
+    h = t.heights()
+    fn = str(tmp_path / "earlier.nc")
+    with netcdf_file(fn, "w", version=2, maskandscale=True) as nc:
+        nc.json = '{"a": 1}'
+        nc.createDimension("x", h.shape[0])
+        nc.createDimension("y", h.shape[1])
+        heights_var = nc.createVariable("heights", "f8", ("x", "y"))
+        mask_var = nc.createVariable("mask", "b", ("x", "y"))
+        mask_var.maskandscale = False
+        x_var = nc.createVariable("x", "f8", ("x",))
+        x_var.length = 2.0
+        x_var.periodic = 0
+        x_var.unit = "um"
+        x_var[...] = np.arange(h.shape[0]) / h.shape[0] * 2.0
+        y_var = nc.createVariable("y", "f8", ("y",))
+        y_var.length = 3.0
+        y_var.periodic = 0
+        y_var.unit = "um"
+        y_var[...] = np.arange(h.shape[1]) / h.shape[1] * 3.0
+        heights_var[...] = h
+        mask_var[...] = np.ma.getmask(h)
+        heights_var.unit = "um"
+    read = read_topography(fn)
+    np.testing.assert_array_equal(np.ma.getmaskarray(read.heights()), np.ma.getmaskarray(h))
+    np.testing.assert_array_equal(np.ma.filled(read.heights(), 0), np.ma.filled(h, 0))
+    assert read.physical_sizes == (2.0, 3.0)
+    assert read.unit == "µm"
+    assert read.info == {"a": 1}
 
 
 @serial_only
-def test_write_does_not_copy_the_heights(tmp_path):
+def test_write_and_read_do_not_copy_the_heights(tmp_path):
     import tracemalloc
 
     from SurfaceTopography import Topography
@@ -317,8 +396,13 @@ def test_write_does_not_copy_the_heights(tmp_path):
     tracemalloc.start()
     t.to_netcdf(str(tmp_path / "large.nc"))
     _, peak = tracemalloc.get_traced_memory()
+    # The conversion to the byte order of the file works on blocks
+    assert peak < 0.2 * heights.nbytes, f"peak of {peak / heights.nbytes:.1f} times the data"
+
+    tracemalloc.reset_peak()
+    read = read_topography(str(tmp_path / "large.nc"))
+    _, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
-    # scipy allocates (but, now, never fills) the array of the variable; the
-    # conversion took another two copies
-    assert peak < 1.4 * heights.nbytes, f"peak of {peak / heights.nbytes:.1f} times the data"
-    np.testing.assert_array_equal(read_topography(str(tmp_path / "large.nc")).heights(), heights)
+    # The heights themselves, and nothing else of their size
+    assert peak < 1.2 * heights.nbytes, f"peak of {peak / heights.nbytes:.1f} times the data"
+    np.testing.assert_array_equal(read.heights(), heights)

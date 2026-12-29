@@ -281,7 +281,9 @@ topography = reader.topography(
 - For a communicator with more than one process, `open_topography` skips
   readers without parallel support during format detection, and raises
   `ValueError` if such a format is given explicitly.
-- Parallel NetCDF I/O requires the `netCDF4` package with parallel support.
+- Parallel NetCDF I/O runs through MPI I/O and needs a file name, not a stream.
+  Every process reads only its subdomain. NetCDF-4 (HDF5-based) files are not
+  read.
 
 ## Writing files
 
@@ -289,7 +291,7 @@ Uniform topographies and line scans have methods that write them to a file:
 
 | Method | Format | Notes |
 |-|-|-|
-| `to_netcdf(fobj, format="NETCDF3_64BIT_OFFSET")` | NetCDF | heights, mask of undefined data, physical sizes, unit, periodicity and `info`; also nonuniform line scans; parallel for domain-decomposed topographies |
+| `to_netcdf(fobj, format=None)` | NetCDF | heights, mask of undefined data, physical sizes, unit, periodicity and `info`; also nonuniform line scans; parallel for domain-decomposed topographies |
 | `to_x3p(fobj, dtype="D", manufacturer="SurfaceTopography", model="Python Library", version=None)` | X3P | two-dimensional maps; converted to m; undefined data marked invalid |
 | `to_gwy(fobj, name="Topography")` | Gwyddion | two-dimensional maps; converted to m; undefined data as mask |
 | `to_matrix(fname)` | plain text | heights, physical sizes and unit |

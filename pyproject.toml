@@ -50,7 +50,8 @@ dependencies = [
     "h5py",
     "igor2",
     "matplotlib>=1.0.0",
-    "NuMPI>=0.17.1",
+    # FIXME before merge: the NuMPI release that has NuMPI.IO.NetCDF3
+    "NuMPI @ git+https://github.com/muSpectre/NuMPI@enh/netcdf3-io",
     "numpyencoder",
     "openpyxl",
     "Pillow",
@@ -66,12 +67,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# MPI-parallel (domain-decomposed) topographies; mpi4py, muGrid and netCDF4
-# must be compiled against the same MPI library
+# MPI-parallel (domain-decomposed) topographies; mpi4py and muGrid must be
+# compiled against the same MPI library
 mpi = [
-    "NuMPI[mpi,fft]>=0.17.1",
-    "muGrid>=1.6.0",
-    "netCDF4"
+    # FIXME before merge: the NuMPI release that has NuMPI.IO.NetCDF3
+    "NuMPI[mpi,fft] @ git+https://github.com/muSpectre/NuMPI@enh/netcdf3-io",
+    "muGrid>=1.6.0"
 ]
 # Zoomable pyramids in a single file (zipped OME-Zarr)
 zarr = [
@@ -82,6 +83,8 @@ test = [
     "pytest-cov",
     # Checks that DZI NetCDF tiles decode with generic NetCDF tools
     "xarray",
+    # Checks that the netCDF library reads our NetCDF files and we read its
+    "netCDF4",
     "zarr>=3.1.3"
 ]
 
