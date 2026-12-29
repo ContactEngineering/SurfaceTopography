@@ -117,10 +117,36 @@ class AbstractTopography(object):
     def _record_call(self, name, args, kwargs, result):
         """Note on a new pipeline step `result` the call that created it,
         for `processing_steps`"""
-        if isinstance(result, DecoratedTopography) and result.parent_topography is self \
-                and "_pipeline_call" not in result.__dict__:
-            result._pipeline_call = name, args, {key: value for key, value in kwargs.items() if key != "dois"}
+        kwargs = {key: value for key, value in kwargs.items() if key != "dois"}
+        if isinstance(result, DecoratedTopography):
+            if result.parent_topography is self and "_pipeline_call" not in result.__dict__:
+                result._pipeline_call = name, args, kwargs
+        elif isinstance(result, AbstractTopography) and not result.__dict__.get("_processing_steps") \
+                and not self._has_in_pipeline(result):
+            # The function returned a topography with heights of its own
+            # (e.g. `interpolate_fourier`), which knows nothing of this one:
+            # it continues the list, like the result of `squeeze`
+            steps = self.processing_steps
+            step_name = _PROCESSING_STEP_NAMES.get(name, "other")
+            if step_name is not None:
+                steps = steps + [{
+                    "name": step_name,
+                    "applied_by": "software",
+                    "software": "SurfaceTopography",
+                    "parameters": {"operation": name},
+                    "call": _call_entry(name, args, kwargs),
+                }]
+            result._store_processing_steps(steps)
         return result
+
+    def _has_in_pipeline(self, topography):
+        """Whether `topography` is this object or one of its parents"""
+        t = self
+        while t is not None:
+            if t is topography:
+                return True
+            t = t.__dict__.get("parent_topography")
+        return False
 
     def __getattr__(self, name):
         functions = self._function_registry()
@@ -276,19 +302,40 @@ def _plain(value):
     return repr(value)
 
 
+#: Names in `processing_steps` of registered functions that return a
+#: topography with heights of its own; `None` if the function does not
+#: change the heights. Functions that are not listed are "other".
+_PROCESSING_STEP_NAMES = {
+    "interpolate_fourier": "interpolation",
+    "domain_decompose": None,
+}
+
+
 def _is_plain(value):
-    """Whether `_plain` keeps `value` as it is, so that it can be read back"""
+    """Whether `_plain` keeps `value` such that the function it was passed
+    to accepts it again. Tuples come back as lists. Arrays do not count:
+    a list has none of their attributes."""
     if isinstance(value, dict):
         return all(isinstance(key, str) and _is_plain(entry) for key, entry in value.items())
     if isinstance(value, (list, tuple)):
         return all(_is_plain(entry) for entry in value)
-    if isinstance(value, np.ndarray):
-        return value.size <= 64 and _is_plain(value.tolist())
     if isinstance(value, np.generic):
         return _is_plain(value.item())
     if isinstance(value, float):
         return bool(np.isfinite(value))
     return value is None or isinstance(value, (bool, int, str))
+
+
+def _call_entry(function, args, kwargs):
+    """The entry `call` of a processing step"""
+    return {
+        "function": function,
+        "args": _plain(list(args)),
+        "kwargs": _plain(dict(kwargs)),
+        # False if an argument is not plain data (a function, another
+        # topography, an array): the entry then only describes the argument
+        "replayable": _is_plain(list(args)) and _is_plain(dict(kwargs)),
+    }
 
 
 class DecoratedTopography(AbstractTopography):
@@ -370,16 +417,7 @@ class DecoratedTopography(AbstractTopography):
         }
         call = self._processing_step_call()
         if call is not None:
-            function, args, kwargs = call
-            step["call"] = {
-                "function": function,
-                "args": _plain(list(args)),
-                "kwargs": _plain(dict(kwargs)),
-                # False if an argument is not plain data (a function,
-                # another topography, a large array): the entry then only
-                # describes the argument
-                "replayable": _is_plain(list(args)) and _is_plain(dict(kwargs)),
-            }
+            step["call"] = _call_entry(*call)
         return step
 
     @property

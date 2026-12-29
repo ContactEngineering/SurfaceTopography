@@ -296,12 +296,17 @@ t.processing_steps
 - Each entry also holds the call that repeats the step, in `call`: the name
   of the pipeline function (`"function"`), its arguments (`"args"`,
   `"kwargs"`) and `"replayable"`, which is `False` where an argument is not
-  plain data (a function, another topography, a large array) and the entry
-  only describes it. `topography.apply(call["function"], *call["args"],
+  plain data (a function, another topography, an array) and the entry
+  only describes it. Tuples are stored as lists. `topography.apply(call["function"], *call["args"],
   **call["kwargs"])` then applies the step to another topography. Detrending
   reports its mode, so repeating it fits again; the fitted `coefficients` in
-  `parameters` are those of the original data. A step constructed from its
+  `parameters` are those of the original data. (Coefficients that were
+  passed to `detrend` are part of the call.) Steps whose parameters can be
+  changed afterwards, such as the detrend mode, report the current ones. A step constructed from its
   class directly, not through the pipeline function, has no `call`.
+- A function that returns a topography with heights of its own, such as
+  `interpolate_fourier`, continues the list of the topography it was called
+  on and adds an entry for itself.
 - A topography constructed from an array, or read from a file of another
   format, starts with an empty list.
 

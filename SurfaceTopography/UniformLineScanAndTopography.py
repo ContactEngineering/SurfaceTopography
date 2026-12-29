@@ -830,6 +830,10 @@ class TranslatedTopography(DecoratedUniformTopography):
     def _processing_step_parameters(self):
         return {"operation": "translation", "offset": self._offset}
 
+    def _processing_step_call(self):
+        # The offset can be changed after the step was created
+        return "translate", (), {"offset": self._offset}
+
     def __init__(self, topography, offset=(0, 0), info={}):
         """
         Parameters

@@ -323,7 +323,7 @@ def test_calls_that_cannot_be_repeated_say_so():
     assert call["function"] == "filter"
     assert not call["replayable"]
     call = periodic.translate((1, 2)).processing_steps[-1]["call"]
-    assert call == {"function": "translate", "args": [[1, 2]], "kwargs": {}, "replayable": True}
+    assert call == {"function": "translate", "args": [], "kwargs": {"offset": [1, 2]}, "replayable": True}
     # Another topography as argument
     call = periodic.superpose(periodic).processing_steps[-1]["call"]
     assert call["function"] == "superpose"
@@ -331,3 +331,64 @@ def test_calls_that_cannot_be_repeated_say_so():
     # A step that was constructed directly has no call
     from SurfaceTopography.UniformLineScanAndTopography import TransposedUniformTopography
     assert "call" not in TransposedUniformTopography(periodic).processing_steps[-1]
+
+
+def test_call_follows_changed_parameters():
+    periodic = Topography(np.random.default_rng(1).random((16, 16)), (2.0, 2.0), periodic=True)
+    t = periodic.translate()
+    t.offset = (1, 0)
+    assert t.processing_steps[-1]["call"]["kwargs"] == {"offset": [1, 0]}
+    np.testing.assert_array_equal(replay(periodic, t.processing_steps).heights(), t.heights())
+
+    t = make_topography().fill_undefined_data(0.0)
+    t.fill_value = 1.0
+    assert t.processing_steps[-1]["call"]["kwargs"] == {"fill_value": 1.0}
+    np.testing.assert_array_equal(replay(make_topography(), t.processing_steps).heights(), t.heights())
+
+
+@pytest.mark.parametrize("pickled", [False, True])
+def test_call_holds_coefficients_that_were_passed_in(pickled):
+    flat = Topography(np.full((8, 8), 3.0), (1.0, 1.0))
+    t = flat.detrend("center", coeffs=[1.0])
+    if pickled:
+        t = pickle.loads(pickle.dumps(t))
+    call = t.processing_steps[-1]["call"]
+    assert call == {"function": "detrend", "args": [], "kwargs": {"detrend_mode": "center", "coeffs": [1.0]},
+                    "replayable": True}
+    np.testing.assert_array_equal(replay(flat, t.processing_steps).heights(), np.full((8, 8), 2.0))
+    # Fitted coefficients are not part of the call, and a new mode fits
+    assert "coeffs" not in flat.detrend("center").processing_steps[-1]["call"]["kwargs"]
+    t.detrend_mode = "center"
+    assert t.processing_steps[-1]["call"]["kwargs"] == {"detrend_mode": "center"}
+
+    line = NonuniformLineScan(np.arange(5.0), np.full(5, 3.0)).detrend("center", coeffs=[1.0])
+    assert line.processing_steps[-1]["call"]["kwargs"] == {"detrend_mode": "center", "coeffs": [1.0]}
+
+
+def test_argument_types():
+    t = make_topography().fill_undefined_data(0.0)
+    # A window with a parameter is a tuple for scipy and a list in the steps
+    windowed = t.window(("kaiser", 14), direction="x")
+    steps = json.loads(json.dumps(windowed.processing_steps))
+    assert steps[-1]["call"]["args"] == [["kaiser", 14]]
+    np.testing.assert_allclose(replay(make_topography(), steps).heights(), windowed.heights())
+    # An array is not an argument that a list replaces
+    assert not t.scale(np.float64(2.0), np.array([1.0])).processing_steps[-1]["call"]["replayable"]
+    assert t.scale(np.float64(2.0)).processing_steps[-1]["call"]["replayable"]
+
+
+def test_functions_that_return_new_heights_continue_the_list():
+    periodic = Topography(np.random.default_rng(1).random((16, 16)), (2.0, 2.0), periodic=True)
+    detrended = periodic.detrend("center")
+    t = detrended.interpolate_fourier((32, 32))
+    steps = t.processing_steps
+    assert [step["name"] for step in steps] == ["offset removal", "interpolation"]
+    assert steps[:1] == detrended.processing_steps
+    assert steps[1]["parameters"] == {"operation": "interpolate_fourier"}
+    assert steps[1]["call"] == {"function": "interpolate_fourier", "args": [[32, 32]], "kwargs": {},
+                                "replayable": True}
+    np.testing.assert_allclose(replay(periodic, steps).heights(), t.heights())
+    assert t.scale(2.0).processing_steps[:2] == steps
+    # The parent is left as it was
+    assert detrended.processing_steps == steps[:1]
+    assert periodic.processing_steps == []

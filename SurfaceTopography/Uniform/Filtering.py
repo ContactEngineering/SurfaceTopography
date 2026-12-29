@@ -180,7 +180,9 @@ class WindowedUniformTopography(DecoratedUniformTopography):
         """
         super().__init__(topography, info=info)
 
-        self._window_name = window
+        # (scipy takes a window with parameters as a tuple; a list is what
+        # is left of one in stored processing steps)
+        self._window_name = tuple(window) if isinstance(window, list) else window
         self._direction = direction
 
         self._window_data = None

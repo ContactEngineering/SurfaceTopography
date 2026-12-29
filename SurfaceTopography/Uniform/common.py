@@ -238,6 +238,10 @@ class FilledTopography(DecoratedUniformTopography):
     def _processing_step_parameters(self):
         return {"method": "constant", "fill_value": self.fill_value}
 
+    def _processing_step_call(self):
+        # The fill value can be changed after the step was created
+        return "fill_undefined_data", (), {"fill_value": self.fill_value}
+
     def __init__(self, topography, fill_value=-np.inf, info={}):
         """
         masked (undefined) data is replaced with `fill_value`.

@@ -174,8 +174,12 @@ class DetrendedNonuniformTopography(DecoratedNonuniformTopography):
         return "polynomial levelling"
 
     def _processing_step_call(self):
-        # The mode can be changed after the step was created
-        return "detrend", (), {"detrend_mode": self._detrend_mode}
+        # The mode can be changed after the step was created. Coefficients
+        # that were passed in, not fitted, are part of the call.
+        kwargs = {"detrend_mode": self._detrend_mode}
+        if self.__dict__.get("_coeffs_given", False):
+            kwargs["coeffs"] = [float(c) for c in self._coeffs]
+        return "detrend", (), kwargs
 
     def _processing_step_parameters(self):
         return {
@@ -215,6 +219,7 @@ class DetrendedNonuniformTopography(DecoratedNonuniformTopography):
         super().__init__(topography, info=info)
         self._detrend_mode = detrend_mode
         self._coeffs = coeffs
+        self._coeffs_given = coeffs is not None
         if self._coeffs is None:
             self._detrend()
 
@@ -228,7 +233,7 @@ class DetrendedNonuniformTopography(DecoratedNonuniformTopography):
         """ is called and the returned object is pickled as the contents for
             the instance
         """
-        state = super().__getstate__(), self._detrend_mode, self._coeffs
+        state = super().__getstate__(), self._detrend_mode, self._coeffs, self._coeffs_given
         return state
 
     def __setstate__(self, state):
@@ -236,7 +241,10 @@ class DetrendedNonuniformTopography(DecoratedNonuniformTopography):
         Keyword Arguments:
         state -- result of __getstate__
         """
-        superstate, self._detrend_mode, self._coeffs = state
+        # (States pickled before version 1.33 do not say whether the
+        # coefficients were passed in)
+        superstate, self._detrend_mode, self._coeffs, *given = state
+        self._coeffs_given = given[0] if given else False
         super().__setstate__(superstate)
 
     @property
@@ -250,6 +258,7 @@ class DetrendedNonuniformTopography(DecoratedNonuniformTopography):
     @detrend_mode.setter
     def detrend_mode(self, detrend_mode):
         self._detrend_mode = detrend_mode
+        self._coeffs_given = False
         self._detrend()
 
     @property
