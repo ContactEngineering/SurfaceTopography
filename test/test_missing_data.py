@@ -165,9 +165,13 @@ def test_exception(
         assert np.all(np.isfinite(A.compressed()))
         assert np.all(A.compressed() >= 0)
 
-    # This raises an exception because the PSD intrinsically requires a Fourier
-    # transform which cannot be computed with missing data points
+    # The power spectra interpolate undefined points by default, or estimate
+    # the spectrum from pairs of defined points
+    for undefined_data in ['interpolate', 'correlate']:
+        for q, C in [topo.power_spectrum_from_profile(undefined_data=undefined_data),
+                     topo.power_spectrum_from_area(undefined_data=undefined_data)]:
+            assert np.all(np.isfinite(C.compressed()))
     with pytest.raises(UndefinedDataError):
-        topo.power_spectrum_from_profile()
+        topo.power_spectrum_from_profile(undefined_data='raise')
     with pytest.raises(UndefinedDataError):
-        topo.power_spectrum_from_area()
+        topo.power_spectrum_from_area(undefined_data='raise')

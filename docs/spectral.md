@@ -46,11 +46,13 @@ self-affine topography has $C^\text{2D}(q) = C_0 q^{-2-2H}$ and
 $C^\text{1D}(q) \propto q^{-1-2H}$. The conventions follow
 Jacobs, Junge & Pastewka (2017).
 
-The power spectral densities do not accept topographies with undefined data
-(they raise `UndefinedDataError`); see [topographies](topographies.md) for how
-to fill in missing points. The
-[autocorrelation functions](#data-with-undefined-points) and the quantities
-derived from them average over the defined points.
+Topographies with undefined (missing) data are supported by the
+[power spectral densities](#psd-of-data-with-undefined-points), which
+interpolate the missing points or estimate the spectrum from the defined
+ones, and by the [autocorrelation functions](#data-with-undefined-points)
+and the quantities derived from them, which average over the defined points.
+The [moments of the PSD](#moments-of-the-psd) raise `UndefinedDataError`; see
+[topographies](topographies.md) for how to fill in missing points.
 
 ## Power spectral density
 
@@ -236,6 +238,100 @@ The radial window is zero in the corners of the map, so these data do not
 contribute to the PSD of nonperiodic maps.
 
 <!-- TODO: rationale for applying the radial 2D window (rather than a window along x) in power_spectrum_from_profile and integrate_psd_from_profile for nonperiodic maps? -->
+
+### PSD of data with undefined points
+
+```python
+q, C = topography.power_spectrum_from_profile(undefined_data='interpolate')
+q, C = topography.power_spectrum_from_area(undefined_data='interpolate')
+```
+
+A Fourier transform needs a height at every grid point. For uniform
+topographies with undefined (masked) points, `undefined_data` selects how the
+PSD is obtained:
+
+| `undefined_data` | Method | Properties |
+|-|-|-|
+| `'interpolate'` (default) | The undefined points are filled with a harmonic function, as by `interpolate_undefined_data` ([pipelines](pipelines.md)), and the PSD of the result is computed as above | No scatter is added, and the PSD is positive. The interpolated heights are smoother than the topography, so the PSD is too small at large $q$, by about the fraction of undefined points |
+| `'correlate'` | The PSD is estimated from the pairs of defined points (below) | Unbiased: the average over many measurements of the same surface with different undefined points is the PSD of the complete data. A single estimate scatters, and can be negative, where the PSD is small compared to its largest values |
+| `'raise'` | `UndefinedDataError` is raised | |
+
+*Interpolation.* The undefined heights solve the discrete Laplace equation
+with the defined heights as boundary values, i.e. every undefined height is
+the mean of its nearest neighbors. This is a sparse linear system with one
+unknown per undefined point.
+
+*Estimate from pairs of defined points.* The squared magnitude of the discrete
+Fourier transform of the windowed heights $g = wh$ is the transform of their
+correlation,
+
+$$
+\lvert\mathrm{FFT}(g)\rvert^2 = \mathrm{FFT}\left[c_{gg}\right],
+\qquad
+c_{ab}(d) = \sum_{x} a(x)\, b(x + d).
+$$
+
+Each distance $d$ of this correlation is an estimate of the height-height
+correlation $\langle h(x)h(x+d)\rangle$, multiplied by the weight
+$c_{ww}(d)$ of the pairs of points at that distance. Undefined points remove
+pairs from the sum. With $W = w$ at defined and $W = 0$ at undefined points
+and $g = Wh$, the remaining pairs have the weight $c_{WW}(d)$, and the
+estimate rescales every distance to the weight it has for complete data,
+
+$$
+\lvert\tilde h(q_k)\rvert^2 \approx \Delta x^2\; \mathrm{FFT}\left[
+\frac{c_{gg}(d)}{c_{WW}(d)}\, c_{ww}(d)\right] .
+$$
+
+Distances without pairs of defined points (more precisely, with
+$c_{WW}(d) < 10^{-10}\, c_{ww}(0)$) do not contribute. The three correlations
+are computed with FFTs, at about three times the cost of the PSD of complete
+data. For periodic topographies they are circular. For nonperiodic
+topographies, they are computed for all distances $-(N-1), \dots, N-1$ with
+zero padding to at least $2N-1$ points; after rescaling, distance $d-N$ is
+added to distance $d$, because the wavevectors $q_k = 2\pi k/L$ sample the
+transform of this wrapped correlation. In `power_spectrum_from_profile` of a
+map, the sums run over the pairs of all profiles; in
+`power_spectrum_from_area`, $d$ is a two-dimensional distance vector. Windows,
+the averaging of $\pm q$, resampling and the reliability cutoff are as for
+complete data.
+
+The estimate has these properties:
+
+- Without undefined points, $c_{WW} = c_{ww}$ and it is the PSD defined above.
+- Parseval's theorem holds for the mean square of the defined heights
+  (weighted with $w^2$), since $d = 0$ carries
+  $c_{gg}(0)\,c_{ww}(0)/c_{WW}(0)$.
+- It is the estimator of Parzen (1963) for amplitude-modulated data with the
+  correlation of the window as lag window. Rescaling makes the estimate of
+  every distance unbiased, but the estimates of different distances no
+  longer fit together as they do for complete data. The resulting error is
+  spread evenly over all wavevectors, with a magnitude set by the largest
+  values of the PSD and the fraction of undefined points. For a PSD that
+  falls steeply with $q$ (large Hurst exponent), this exceeds the PSD at large
+  $q$; values there scatter around the true PSD and can be negative.
+
+For a nonperiodic map of 512 × 512 points with 5 % of the points undefined at random, the
+ratio of the radially averaged PSD to that of the complete data in the last
+three bins (four bins per decade) is
+
+| | $H = 0.8$ | $H = 0.3$ |
+|-|-|-|
+| `'interpolate'` | 0.97, 0.95, 0.95 | 0.98, 0.95, 0.94 |
+| `'correlate'` | 0.96, 0.58, −0.84 | 1.00, 1.01, 0.97 |
+
+and within 3 % of one in all other bins, except for one bin at 6 % for
+`'correlate'` and $H = 0.8$.
+
+```python
+heights = topo.heights().copy()
+mask = np.random.default_rng(0).random(heights.shape) < 0.05
+with_gaps = Topography(np.ma.masked_array(heights, mask=mask), topo.physical_sizes,
+                       periodic=True, unit='mm')
+
+q, C = with_gaps.power_spectrum_from_area()                           # interpolates
+q, C = with_gaps.power_spectrum_from_area(undefined_data='correlate')
+```
 
 ## Height-difference autocorrelation
 
@@ -688,6 +784,9 @@ print(topo.elastic_energy(contact_modulus=1e3))        # with E* in MPa: N/mm
   surface topography using spectral analysis*, Surf. Topogr. Metrol. Prop. 5,
   013001 (2017), [doi:10.1088/2051-672X/aa51f8](https://doi.org/10.1088/2051-672X/aa51f8)
   (PSD conventions; `power_spectrum_from_profile`, `power_spectrum_from_area`)
+- E. Parzen, *On spectral analysis with missing observations and amplitude
+  modulation*, Sankhyā A 25, 383–392 (1963)
+  (PSD estimate from pairs of defined points, `undefined_data='correlate'`)
 - A. Wang, M. H. Müser, *On the usefulness of the height-difference-autocorrelation
   function for contact mechanics*, Tribol. Int. 123, 224–233 (2018),
   [doi:10.1016/j.triboint.2018.02.002](https://doi.org/10.1016/j.triboint.2018.02.002)
