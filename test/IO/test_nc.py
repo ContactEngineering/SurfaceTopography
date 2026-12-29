@@ -24,6 +24,7 @@
 #
 
 import io
+import os
 import tempfile
 
 import numpy as np
@@ -33,6 +34,7 @@ from NuMPI.FFT import make_fft_engine
 from NuMPI.Testing.Fixtures import serial_only
 from scipy.io import netcdf_file
 
+from SurfaceTopography import Topography
 from SurfaceTopography.Exceptions import CorruptFile, FileFormatMismatch
 from SurfaceTopography.Generation import fourier_synthesis
 from SurfaceTopography.IO import read_topography
@@ -87,6 +89,76 @@ def test_save_and_load(maxcomm):
     np.testing.assert_array_almost_equal(dt.heights(), t3.heights())
 
     assert t3.is_periodic
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_parallel_roundtrip_in_slabs(comm, masked):
+    """Every process writes and reads its slab; undefined points are on the
+    first process only"""
+    nx, ny = 23, 17
+    heights = np.random.default_rng(5).standard_normal((nx, ny))
+    if masked:
+        heights = np.ma.masked_array(heights, mask=np.zeros((nx, ny), dtype=bool))
+        heights.mask[1, 2:5] = True
+    step = nx // comm.size
+    start = comm.rank * step
+    nb_rows = nx - start if comm.rank == comm.size - 1 else step
+    t = Topography(heights, (2.0, 3.0), unit="nm", periodic=True)
+    dt = t.domain_decompose((start, 0), (nb_rows, ny), communicator=comm)
+    assert dt.is_domain_decomposed == (comm.size > 1)
+
+    def check(topography, expected):
+        assert topography.physical_sizes == (2.0, 3.0)
+        assert topography.nb_grid_pts == (nx, ny)
+        assert topography.unit == "nm"
+        assert topography.is_periodic
+        np.testing.assert_array_equal(np.ma.filled(topography.heights(), 0), np.ma.filled(expected, 0))
+        np.testing.assert_array_equal(np.ma.getmaskarray(topography.heights()), np.ma.getmaskarray(expected))
+
+    # (One file name for all processes of the communicator)
+    fn = f"parallel_roundtrip_{comm.size}_{masked}.nc"
+    try:
+        dt.to_netcdf(fn)
+        comm.Barrier()
+        reader = NCReader(fn, communicator=comm)
+        assert reader.channels[0].nb_grid_pts == (nx, ny)
+        local = reader.topography(subdomain_locations=(start, 0), nb_subdomain_grid_pts=(nb_rows, ny))
+        assert local.is_domain_decomposed == (comm.size > 1)
+        assert local.has_undefined_data == masked
+        check(local, heights[start:start + nb_rows])
+        reader.close()
+        # Every process reads the whole file on its own
+        reader = NCReader(fn, communicator=MPI.COMM_SELF)
+        check(reader.topography(), heights)
+        reader.close()
+    finally:
+        comm.Barrier()
+        if comm.rank == 0 and os.path.exists(fn):
+            os.remove(fn)
+
+
+def test_packed_heights_are_decoded_in_double_precision(tmp_path):
+    fn = str(tmp_path / "packed.nc")
+    with netcdf_file(fn, "w") as nc:
+        nc.createDimension("x", 2)
+        nc.createDimension("y", 3)
+        var = nc.createVariable("heights", "i2", ("x", "y"))
+        var[:] = [[30000, -30000, 1], [2, 3, 4]]
+        var.scale_factor = np.int16(4)
+        var.add_offset = np.int16(10)
+    heights = read_topography(fn, physical_sizes=(1.0, 1.0)).heights()
+    assert heights.dtype == np.float64
+    np.testing.assert_array_equal(heights, [[120010.0, -119990.0, 14.0], [18.0, 22.0, 26.0]])
+
+    with netcdf_file(fn, "w") as nc:
+        nc.createDimension("x", 2)
+        nc.createDimension("y", 3)
+        var = nc.createVariable("heights", "f4", ("x", "y"))
+        var[:] = [[0.25, 0.5, 0.75], [1.0, 1.25, 1.5]]
+        var.scale_factor = np.float32(1)
+        var.add_offset = np.float32(100000000)
+    heights = read_topography(fn, physical_sizes=(1.0, 1.0)).heights()
+    np.testing.assert_array_equal(heights, 100000000 + np.array([[0.25, 0.5, 0.75], [1.0, 1.25, 1.5]]))
 
 
 @serial_only

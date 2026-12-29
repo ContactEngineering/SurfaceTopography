@@ -88,7 +88,9 @@ def _read_variable(var, subdomain_locations=None, nb_subdomain_grid_pts=None):
     scale_factor = var.attributes.get("scale_factor")
     add_offset = var.attributes.get("add_offset")
     if scale_factor is not None or add_offset is not None:
-        data = data * (1.0 if scale_factor is None else scale_factor) \
+        # In double precision: packed integers would overflow, and single
+        # precision loses the heights next to a large offset
+        data = np.asarray(data, dtype=np.float64) * (1.0 if scale_factor is None else scale_factor) \
             + (0.0 if add_offset is None else add_offset)
     if mask is not np.ma.nomask:
         data = np.ma.masked_array(data, mask=mask)
