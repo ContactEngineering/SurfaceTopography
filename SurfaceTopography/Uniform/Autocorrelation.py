@@ -28,7 +28,6 @@ Height-difference autocorrelation functions
 """
 
 import numpy as np
-import scipy.fft
 
 from ..Exceptions import NoReliableDataError
 from ..HeightContainer import UniformTopographyInterface
@@ -53,7 +52,11 @@ def _padded_nb_grid_pts(n, periodic):
     nonperiodic data, zero padding to at least 2n - 1 points separates the
     periodic images; the size is rounded up to one with a fast transform.
     """
-    return n if periodic else scipy.fft.next_fast_len(2 * n - 1, real=True)
+    if periodic:
+        return n
+    # Imported here to keep the import of this module fast
+    from scipy.fft import next_fast_len
+    return next_fast_len(2 * n - 1, real=True)
 
 
 def _correlate(fields, combine, nb_grid_pts, periodic):
@@ -310,7 +313,7 @@ def autocorrelation_from_profile(self, reliable=True, resampling_method='bin-ave
         - \frac{1}{N-k} \sum_{i=0}^{N-k-1} h_i h_{i+k}.
 
     The last sum is computed with an FFT of the heights zero-padded to
-    :math:`2N-1` points, the first from cumulative sums of :math:`h_i^2`.
+    at least :math:`2N-1` points, the first from cumulative sums of :math:`h_i^2`.
     Distances :math:`0 \le r_k < L` are returned.
 
     For topographies with undefined (masked) points, the average runs over
@@ -423,7 +426,7 @@ def autocorrelation_from_area(self, reliable=True, collocation='log', nb_points=
 
     The map :math:`A(\mathbf r)` is computed with 2D FFTs, as described
     for :func:`autocorrelation_from_profile`: circular for periodic
-    topographies, and zero-padded to :math:`(2N_x-1)\times(2N_y-1)` points
+    topographies, and zero-padded to at least :math:`(2N_x-1)\times(2N_y-1)` points
     with normalization by the number :math:`(N_x-k)(N_y-l)` of overlapping
     pairs for nonperiodic topographies. Only distance vectors with
     nonnegative components are available in the nonperiodic case. For
