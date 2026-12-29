@@ -309,6 +309,44 @@ def test_reproducible(tmp_path, monkeypatch):
     assert (tmp_path / "a.ozx").read_bytes() == (tmp_path / "b.ozx").read_bytes()
 
 
+def test_nested_lists(write):
+    data = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+    _, root = write(data, tile_size=4)
+    np.testing.assert_allclose(_heights(root["0"]), np.array(data).T, atol=1e-6)
+
+
+@pytest.mark.parametrize("downsample", ["mean", "nearest"])
+def test_odd_shard_width(write, monkeypatch, downsample):
+    """With an odd shard width, the data is written in slabs of two whole
+    shards: every shard is written once and the 2 x 2 blocks stay whole"""
+    from SurfaceTopography.IO import ZarrPyramid
+
+    slabs = []
+    write_full_resolution = ZarrPyramid._write_full_resolution
+
+    class Spy:
+        def __init__(self, array):
+            self.array = array
+
+        def __setitem__(self, index, value):
+            slabs.append(index)
+            self.array[index] = value
+
+    def spy(array, *args, **kwargs):
+        return write_full_resolution(Spy(array), *args, **kwargs)
+
+    monkeypatch.setattr(ZarrPyramid, "_write_full_resolution", spy)
+    rng = np.random.default_rng(3)
+    data = rng.standard_normal((20, 31))
+    _, root = write(data, tile_size=7, shard_tiles=1, downsample=downsample)
+    # Shards are 7 wide along y
+    assert [(s.start, s.stop) for s in slabs] == [(0, 14), (14, 28), (28, 31)]
+    nb_levels = len(root.attrs["ome"]["multiscales"][0]["datasets"])
+    _, levels = _reference_levels(data, nb_levels, downsample)
+    for level, expected in enumerate(levels):
+        np.testing.assert_array_equal(root[str(level)][...], expected)
+
+
 def test_errors(write):
     with pytest.raises(ValueError, match="downsampling"):
         write(np.zeros((4, 4)), downsample="median")
@@ -316,6 +354,11 @@ def test_errors(write):
         write(np.full((4, 4), np.nan))
     with pytest.raises(ValueError, match="two-dimensional"):
         write(np.zeros(4))
+    # Empty along either axis
+    with pytest.raises(ValueError, match="no defined points"):
+        write(np.zeros((0, 4)))
+    with pytest.raises(ValueError, match="no defined points"):
+        write(np.zeros((4, 0)))
     with pytest.raises(ValueError, match="positive"):
         write(np.zeros((4, 4)), tile_size=0)
 
@@ -345,3 +388,110 @@ def test_topography(tmp_path):
             1000 * t.heights().T,
             atol=1e-6 * array.attrs["scale_factor"],
         )
+
+
+def _reference_levels(data, nb_levels, downsample, data_scale_factor=1):
+    """The levels as rescaling the array as a whole yields them, which is how
+    they were computed before the data was converted block by block"""
+    from SurfaceTopography.IO.DZI import _coarsen
+
+    data = np.ma.filled(np.ma.asarray(data, dtype=float), np.nan)
+    data = data_scale_factor * data
+    data = np.where(np.isfinite(data), data, np.nan)
+    mx, mn = float(np.nanmax(data)), float(np.nanmin(data))
+    data = (data - (mx + mn) / 2) / (mx - mn if mx > mn else 1.0)
+    levels = [data.T.astype(np.float32)]
+    defined = np.isfinite(data)
+    sums, counts = np.where(defined, data, 0), defined.astype(np.int32)
+    for level in range(1, nb_levels):
+        if downsample == "mean":
+            sums, counts = _coarsen(sums), _coarsen(counts)
+            level_data = np.divide(
+                sums, counts, out=np.full(sums.shape, np.nan), where=counts > 0
+            )
+        else:
+            level_data = data[:: 2**level, :: 2**level]
+        levels += [level_data.T.astype(np.float32)]
+    return (mx, mn), levels
+
+
+@pytest.mark.parametrize("downsample", ["mean", "nearest"])
+@pytest.mark.parametrize("nb_grid_pts", [(75, 41), (64, 64), (37, 90), (2, 3), (1, 50)])
+@pytest.mark.parametrize("block_size", [1, 100, 2**20])
+def test_blocks_do_not_change_the_values(
+    write, monkeypatch, downsample, nb_grid_pts, block_size
+):
+    """The data is converted in blocks of rows; the values written are, bit
+    for bit, those of converting the array as a whole"""
+    from SurfaceTopography.IO import ZarrPyramid
+
+    monkeypatch.setattr(ZarrPyramid, "_BLOCK_SIZE", block_size)
+    rng = np.random.default_rng(11)
+    data = np.cumsum(rng.standard_normal(nb_grid_pts), axis=0)
+    data[rng.random(nb_grid_pts) < 0.1] = np.nan
+    data[0, 0] = 1.0  # at least one defined point
+    data = np.ma.masked_array(data, mask=rng.random(nb_grid_pts) < 0.1)
+    data.mask[0, 0] = False
+
+    _, root = write(data, tile_size=8, shard_tiles=2, downsample=downsample,
+                    data_scale_factor=1e3)
+    nb_levels = len(root.attrs["ome"]["multiscales"][0]["datasets"])
+    (mx, mn), levels = _reference_levels(data, nb_levels, downsample, 1e3)
+    assert root.attrs["zoomdata"]["colorbarRange"] == {"minimum": mn, "maximum": mx}
+    for level, expected in enumerate(levels):
+        written = root[str(level)][...]
+        assert written.dtype == np.float32
+        np.testing.assert_array_equal(written, expected)
+
+
+def test_data_scale_factor(write):
+    data = np.random.default_rng(12).standard_normal((40, 30))
+    _, scaled = write(1e3 * data, tile_size=8)
+    _, factor = write(data, tile_size=8, data_scale_factor=1e3)
+    assert dict(scaled.attrs["zoomdata"]) == dict(factor.attrs["zoomdata"])
+    for level in ("0", "1", "2"):
+        np.testing.assert_array_equal(scaled[level][...], factor[level][...])
+        assert dict(scaled[level].attrs) == dict(factor[level].attrs)
+
+
+def test_memory(tmp_path):
+    """Next to the data, writing the pyramid holds the sums and counts of the
+    first coarse level (of a quarter of the points) and a slab of shards,
+    where rescaling the data as a whole took four times its size"""
+    import tracemalloc
+
+    data = np.random.default_rng(13).standard_normal((4000, 4000))
+    tracemalloc.start()
+    # Shards of 1024 points: a quarter of this map along y, as the default
+    # shards are of a large map
+    write_zarr_pyramid(data, tmp_path / "pyramid.ozx", (1.0, 1.0), "um", compression_level=1,
+                       shard_tiles=4)
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert peak < data.nbytes, f"peak of {peak / data.nbytes:.1f} times the data"
+
+
+def test_detrend_mode_of_a_topography_that_owns_its_heights(tmp_path):
+    """The pipeline tells how the heights were detrended; for heights that
+    were detrended before (read from a file, squeezed), the caller can"""
+    from SurfaceTopography import Topography
+
+    heights = np.random.default_rng(14).standard_normal((20, 20))
+    t = Topography(heights, (1.0, 1.0), unit="um")
+
+    def detrend(topography, **kwargs):
+        fn = tmp_path / "pyramid.ozx"
+        topography.to_zarr_pyramid(fn, tile_size=8, **kwargs)
+        with zarr.storage.ZipStore(fn, mode="r") as store:
+            return zarr.open_group(store, mode="r").attrs["zoomdata"].get("detrend")
+
+    assert detrend(t) is None
+    assert detrend(t.detrend("curvature")) == "curvature"
+    assert detrend(t.detrend("curvature").squeeze()) is None
+    assert detrend(t.detrend("curvature").squeeze(), detrend_mode="curvature") == "curvature"
+    # A detrending step in the pipeline is what the heights are
+    assert detrend(t.detrend("curvature"), detrend_mode="height") == "curvature"
+    assert (
+        detrend(t.detrend("height").squeeze().detrend("curvature"), detrend_mode="height")
+        == "curvature"
+    )

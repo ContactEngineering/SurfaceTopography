@@ -675,7 +675,11 @@ class ScaledUniformTopography(DecoratedUniformTopography):
 
     def heights(self):
         """Computes the rescaled profile."""
-        return self.height_scale_factor * self.parent_topography.heights()
+        factor = self.height_scale_factor
+        if factor == 1:
+            # Nothing to rescale: no copy of the heights
+            return self.parent_topography.heights()
+        return factor * self.parent_topography.heights()
 
 
 class StaticallyScaledUniformTopography(ScaledUniformTopography):

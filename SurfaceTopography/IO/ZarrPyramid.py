@@ -46,8 +46,13 @@ import zipfile
 import numpy as np
 
 from ..HeightContainer import UniformTopographyInterface
-from ..Support.UnitConversion import mangle_length_unit_ascii
-from .DZI import _coarsen, _export_unit_and_detrend
+from ..Support.UnitConversion import (
+    get_unit_conversion_factor,
+    mangle_length_unit_ascii,
+    suggest_length_unit_for_data,
+)
+from ..Uniform.Detrending import DetrendedUniformTopography
+from .DZI import _coarsen
 
 OME_VERSION = "0.5"
 
@@ -85,23 +90,119 @@ def _level_shapes(nb_grid_pts, tile_size):
     return shapes
 
 
-def _levels(data, nb_levels, downsample):
-    """Yield the levels of `data`, transposed to (ny, nx)"""
-    yield data.T
+#: Number of values that are converted at a time; a block of this many
+#: float64 values takes 8 MB
+_BLOCK_SIZE = 2**20
+
+
+def _row_blocks(data):
+    """Slices that split the first axis of `data` into blocks of about
+    `_BLOCK_SIZE` values, each (but the last) with an even number of rows"""
+    nx, ny = data.shape
+    if ny == 0:
+        # No values, hence no blocks
+        return []
+    rows = max(2, 2 * (_BLOCK_SIZE // (2 * ny)))
+    return [slice(i, min(i + rows, nx)) for i in range(0, nx, rows)]
+
+
+def _defined(block, data_scale_factor):
+    """`block` scaled, as floats with NaN at its undefined points: masked
+    entries and values that are not finite"""
+    block = np.ma.filled(np.ma.asarray(block, dtype=float), np.nan)
+    if data_scale_factor != 1:
+        block = data_scale_factor * block
+    return np.where(np.isfinite(block), block, np.nan)
+
+
+def _data_range(data, data_scale_factor):
+    """Largest and smallest defined value of the scaled data"""
+    mx, mn = -np.inf, np.inf
+    for rows in _row_blocks(data):
+        block = _defined(data[rows], data_scale_factor)
+        block = block[np.isfinite(block)]
+        if block.size > 0:
+            mx, mn = max(mx, float(block.max())), min(mn, float(block.min()))
+    if mx < mn:
+        raise ValueError("Data has no defined points.")
+    return mx, mn
+
+
+def _rescaled(data, data_scale_factor, height_offset, height_scale):
+    """The data rescaled to `(h - height_offset) / height_scale` as float32,
+    converted block by block"""
+    rescaled = np.empty(data.shape, dtype=np.float32)
+    for rows in _row_blocks(data):
+        rescaled[rows] = (
+            _defined(data[rows], data_scale_factor) - height_offset
+        ) / height_scale
+    return rescaled
+
+
+def _write_full_resolution(
+    array, data, data_scale_factor, height_offset, height_scale, slab, downsample
+):
+    """
+    Write the rescaled data, transposed to (ny, nx), into the zarr array
+    `array`, and for block means return the sums and counts of the defined
+    points within each 2 x 2 block of it.
+
+    The data is rescaled and written in slabs of `slab` values along y (whole
+    shards of the array), each converted block by block: the rescaled data
+    never exists as a whole, neither in double nor in single precision, and
+    zarr, which copies what it is handed, copies a slab.
+    """
+    nx, ny = data.shape
+    sums = counts = None
     if downsample == "mean":
-        # Sums and counts of defined points within the block of each point
-        defined = np.isfinite(data)
-        sums = np.where(defined, data, 0)
-        counts = defined.astype(np.int32)
+        sums = np.empty((math.ceil(nx / 2), math.ceil(ny / 2)))
+        counts = np.empty(sums.shape, dtype=np.int32)
+    # Slabs and blocks start at even indices, so that the 2 x 2 blocks do not
+    # straddle them. A slab of two whole shards keeps an odd shard width
+    # aligned: no shard is then written twice.
+    if slab % 2:
+        slab *= 2
+    for y0 in range(0, ny, slab):
+        y1 = min(y0 + slab, ny)
+        rescaled = np.empty((nx, y1 - y0), dtype=np.float32)
+        rows = max(2, 2 * (_BLOCK_SIZE // (2 * (y1 - y0))))
+        for x0 in range(0, nx, rows):
+            x1 = min(x0 + rows, nx)
+            block = (
+                _defined(data[x0:x1, y0:y1], data_scale_factor) - height_offset
+            ) / height_scale
+            rescaled[x0:x1] = block
+            if downsample == "mean":
+                coarse = (
+                    slice(x0 // 2, math.ceil(x1 / 2)),
+                    slice(y0 // 2, math.ceil(y1 / 2)),
+                )
+                defined = np.isfinite(block)
+                sums[coarse] = _coarsen(np.where(defined, block, 0))
+                counts[coarse] = _coarsen(defined.astype(np.int32))
+        array[y0:y1] = rescaled.T
+    return sums, counts
+
+
+def _coarse_levels(
+    data, sums, counts, nb_levels, downsample, data_scale_factor, height_offset,
+    height_scale
+):
+    """Yield the levels above full resolution, transposed to (ny, nx). `sums`
+    and `counts` are those of the first of them (see
+    `_write_full_resolution`)."""
     for level in range(1, nb_levels):
         if downsample == "mean":
-            sums, counts = _coarsen(sums), _coarsen(counts)
+            if level > 1:
+                sums, counts = _coarsen(sums), _coarsen(counts)
             level_data = np.divide(
                 sums, counts, out=np.full(sums.shape, np.nan), where=counts > 0
             )
         else:
             stride = 2**level
-            level_data = data[::stride, ::stride]
+            level_data = _rescaled(
+                data[::stride, ::stride], data_scale_factor, height_offset, height_scale
+            )
         yield level_data.T
 
 
@@ -175,6 +276,7 @@ def write_zarr_pyramid(
     compression_level=6,
     colorbar_title=None,
     detrend_mode=None,
+    data_scale_factor=1,
 ):
     """
     Write a two-dimensional array as a zoomable pyramid into a single file,
@@ -230,6 +332,10 @@ def write_zarr_pyramid(
     detrend_mode : str, optional
         How the data was detrended, e.g. 'height' or 'curvature'.
         (Default: None)
+    data_scale_factor : float, optional
+        Factor the data is multiplied with before it is written, e.g. to
+        convert it to `unit`. Applied while the data is converted, which
+        spares the caller a scaled copy of it. (Default: 1)
     """
     try:
         import zarr
@@ -243,22 +349,19 @@ def write_zarr_pyramid(
         raise ValueError(f"Unknown downsampling method {downsample}.")
     if tile_size < 1 or shard_tiles < 1:
         raise ValueError("Tile size and number of tiles per shard must be positive.")
-    if np.ndim(data) != 2:
+    # (Nested lists are accepted; masks are kept and arrays not copied)
+    data = np.asanyarray(data)
+    if data.ndim != 2:
         raise ValueError("Data must be two-dimensional.")
 
     # Undefined points are carried through as NaN; infinite values are
     # undefined too, as they would make the data range infinite
-    data = np.ma.filled(np.ma.asarray(data, dtype=float), np.nan)
-    data = np.where(np.isfinite(data), data, np.nan)
-    if not np.isfinite(data).any():
-        raise ValueError("Data has no defined points.")
+    mx, mn = _data_range(data, data_scale_factor)
 
     # Rescale heights to [-0.5, 0.5]
-    mx, mn = float(np.nanmax(data)), float(np.nanmin(data))
     # A perfectly flat topography would otherwise divide by zero
     height_scale = mx - mn if mx > mn else 1.0
     height_offset = (mx + mn) / 2
-    data = (data - height_offset) / height_scale
 
     unit = None if unit is None else mangle_length_unit_ascii(unit)
     nx, ny = data.shape
@@ -320,20 +423,42 @@ def write_zarr_pyramid(
                 "zoomdata": zoomdata,
             },
         )
-        levels = _levels(data, len(shapes), downsample)
-        for level, (level_data, shard_shape) in enumerate(zip(levels, shard_shapes)):
-            root.create_array(
+
+        def create_array(level, **kwargs):
+            return root.create_array(
                 str(level),
-                data=level_data.astype(np.float32),
                 chunks=(tile_size, tile_size),
-                shards=shard_shape,
+                shards=shard_shapes[level],
                 compressors=_gzip_codec(compression_level),
                 fill_value=np.nan,
                 attributes=array_attributes,
                 dimension_names=("y", "x"),
                 # Chunks and shards without defined points are not stored
                 config={"write_empty_chunks": False},
+                **kwargs,
             )
+
+        # Full resolution, in slabs of whole shards along y
+        sums, counts = _write_full_resolution(
+            create_array(0, shape=shapes[0], dtype=np.float32),
+            data,
+            data_scale_factor,
+            height_offset,
+            height_scale,
+            shard_shapes[0][0],
+            downsample,
+        )
+        levels = _coarse_levels(
+            data, sums, counts, len(shapes), downsample, data_scale_factor,
+            height_offset, height_scale,
+        )
+        # Nothing but the generator holds the sums and counts, which are
+        # dropped as the levels are written
+        del sums, counts
+        for level, level_data in enumerate(levels, start=1):
+            create_array(level, data=level_data.astype(np.float32, copy=False))
+            # Free the level before the next one is computed
+            del level_data
         _pack(directory, fobj)
 
 
@@ -344,6 +469,7 @@ def write_topography_zarr_pyramid(
     shard_tiles=16,
     downsample="mean",
     compression_level=6,
+    detrend_mode=None,
 ):
     """
     Write topography as a zoomable pyramid into a single file, a zipped
@@ -369,12 +495,29 @@ def write_topography_zarr_pyramid(
         (Default: 'mean')
     compression_level : int, optional
         gzip compression level of the chunks. (Default: 6)
+    detrend_mode : str, optional
+        How the heights were detrended, for a topography whose pipeline does
+        not tell: one that owns detrended heights, e.g. after `squeeze` or
+        read from a file. A detrending step in the pipeline takes
+        precedence. (Default: None)
     """
-    t, unit, detrend_mode = _export_unit_and_detrend(self)
+    # The heights are evaluated once and converted to the unit while they are
+    # written: evaluating the pipeline again in that unit would hold two more
+    # copies of them
+    heights = self.heights()
+    for stage in self.pipeline():
+        if isinstance(stage, DetrendedUniformTopography):
+            # The last detrending step determines the exported data
+            detrend_mode = stage.detrend_mode
+    if self.unit is None:
+        unit, factor = None, 1
+    else:
+        unit = suggest_length_unit_for_data("linear", heights, self.unit)
+        factor = get_unit_conversion_factor(self.unit, unit)
     write_zarr_pyramid(
-        t.heights(),
+        heights,
         fobj,
-        t.physical_sizes,
+        tuple(factor * s for s in self.physical_sizes),
         unit,
         tile_size=tile_size,
         shard_tiles=shard_tiles,
@@ -382,6 +525,7 @@ def write_topography_zarr_pyramid(
         compression_level=compression_level,
         colorbar_title="Height" if unit is None else f"Height ({unit})",
         detrend_mode=detrend_mode,
+        data_scale_factor=factor,
     )
 
 

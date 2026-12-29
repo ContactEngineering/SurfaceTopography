@@ -243,3 +243,82 @@ def test_netcdf3_data_end(tmp_path, version, nb_record_variables):
             nc.createVariable(f"r{i}", "i2" if i == 0 else "f8", ("t", "x"))[:] = np.ones((3, 5))
     with open(fn, "rb") as f:
         assert _netcdf3_data_end(f) == os.path.getsize(fn)
+
+
+def _topographies():
+    rng = np.random.default_rng(21)
+    heights = np.cumsum(rng.standard_normal((37, 53)), axis=0)
+    masked = np.ma.masked_array(heights.copy(), mask=rng.random(heights.shape) < 0.1)
+    from SurfaceTopography import Topography, UniformLineScan
+
+    return {
+        "map": Topography(heights, (2.0, 3.0), unit="um"),
+        "detrended": Topography(heights, (2.0, 3.0), unit="um").detrend("height"),
+        "masked": Topography(masked, (2.0, 3.0), unit="um", info={"a": 1}),
+        "fortran": Topography(np.asfortranarray(heights), (2.0, 3.0), periodic=True),
+        "line scan": UniformLineScan(heights[:, 0], 2.0, unit="nm"),
+    }
+
+
+@serial_only
+@pytest.mark.parametrize("name", ["map", "detrended", "masked", "fortran", "line scan"])
+@pytest.mark.parametrize("block_size", [1, 100, 2**20])
+def test_streamed_variables_write_the_same_file(tmp_path, monkeypatch, name, block_size):
+    """
+    The heights are converted and written block by block as the file is
+    closed, instead of being assigned to scipy's variable, which holds a copy
+    of them and makes another to write it. The file is the same, byte for
+    byte.
+    """
+    from SurfaceTopography.IO import NC
+
+    t = _topographies()[name]
+    monkeypatch.setattr(NC, "_WRITE_BLOCK_SIZE", block_size)
+    t.to_netcdf(str(tmp_path / "streamed.nc"))
+
+    # As scipy writes a variable that was assigned its data
+    def assign(self, name, data):
+        self.variables[name][...] = data
+
+    monkeypatch.setattr(NC._SpecialNetCDFFile, "write_streamed", assign)
+    t.to_netcdf(str(tmp_path / "assigned.nc"))
+
+    with open(tmp_path / "streamed.nc", "rb") as f, open(tmp_path / "assigned.nc", "rb") as g:
+        assert f.read() == g.read()
+
+    read = read_topography(str(tmp_path / "streamed.nc"))
+    np.testing.assert_array_equal(np.ma.getmaskarray(read.heights()),
+                                  np.ma.getmaskarray(t.heights()))
+    np.testing.assert_array_equal(np.ma.filled(read.heights(), 0), np.ma.filled(t.heights(), 0))
+
+
+@serial_only
+def test_streamed_variables_without_scipy_internals(tmp_path, monkeypatch):
+    """Should scipy write its variables differently one day, the data is
+    assigned to the variable instead"""
+    from SurfaceTopography.IO import NC
+
+    t = _topographies()["masked"]
+    t.to_netcdf(str(tmp_path / "streamed.nc"))
+    monkeypatch.setattr(NC, "_SCIPY_INTERNALS", NC._SCIPY_INTERNALS + ("_gone",))
+    t.to_netcdf(str(tmp_path / "assigned.nc"))
+    with open(tmp_path / "streamed.nc", "rb") as f, open(tmp_path / "assigned.nc", "rb") as g:
+        assert f.read() == g.read()
+
+
+@serial_only
+def test_write_does_not_copy_the_heights(tmp_path):
+    import tracemalloc
+
+    from SurfaceTopography import Topography
+
+    heights = np.random.default_rng(22).standard_normal((4000, 4000))
+    t = Topography(heights, (1.0, 1.0), unit="um")
+    tracemalloc.start()
+    t.to_netcdf(str(tmp_path / "large.nc"))
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    # scipy allocates (but, now, never fills) the array of the variable; the
+    # conversion took another two copies
+    assert peak < 1.4 * heights.nbytes, f"peak of {peak / heights.nbytes:.1f} times the data"
+    np.testing.assert_array_equal(read_topography(str(tmp_path / "large.nc")).heights(), heights)
