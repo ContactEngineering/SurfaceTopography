@@ -290,12 +290,25 @@ A(r_k) = \frac{1}{2(N-k)}\sum_{i=0}^{N-k-1}\left(h_i-h_{i+k}\right)^2
 $$
 
 The last sum is a linear (not circular) correlation; it is computed with an FFT
-of the heights zero-padded to $2N-1$ points, so that periodic images do not
-overlap. The first sum is obtained from cumulative sums of $h_i^2$. Distances
-$0 \le r_k < L$ are returned. In 2D, the map is padded to
+of the heights zero-padded to at least $2N-1$ points (the next size with a
+fast transform), so that periodic images do not overlap. The first sum is
+obtained from cumulative sums of $h_i^2$. Distances
+$0 \le r_k < L$ are returned. In 2D, the map is padded to at least
 $(2N_x-1)\times(2N_y-1)$ points and normalized by $(N_x-k)(N_y-l)$; only
 distance vectors with nonnegative components are computed, and radial bins
 extend up to $(L_x+L_y)/2$ (periodic: $(L_x+L_y)/4$).
+
+*Memory.* The heights are real, so half of the Fourier coefficients suffice.
+For a map, the transform along $y$ is stored for half of the wavevectors
+(as much memory as the heights for periodic and twice as much for nonperiodic
+maps). The transform along $x$, the multiplication with the complex conjugate
+and the inverse transform along $x$ are carried out for blocks of about
+$10^6$ points at a time, and the inverse transform along $y$ row block by row
+block into the memory of the stored transform. The zero padding along $x$
+hence only exists within a block. The cumulative sums of $h^2$ and the radial
+average are computed for blocks of rows as well. The areal function of a
+nonperiodic map needs about 24 bytes per point in total, including the
+heights. Profiles of a map are transformed in blocks of profiles.
 
 ### Data with undefined points
 
