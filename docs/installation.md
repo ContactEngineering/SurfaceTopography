@@ -20,15 +20,15 @@ and others, see `pyproject.toml`).
 
 | Extra | Installs | Needed for |
 |-------|----------|------------|
-| `mpi` | NuMPI's `mpi` and `fft` extras (mpi4py, muGrid >= 1.6.0) and netCDF4 | [domain-decomposed topographies](topographies.md#mpi-parallel-topographies) and parallel NetCDF I/O under `mpirun` |
+| `mpi` | NuMPI's `mpi` and `fft` extras (mpi4py, muGrid >= 1.6.0) | [domain-decomposed topographies](topographies.md#mpi-parallel-topographies) and parallel NetCDF I/O under `mpirun` |
 | `zarr` | zarr >= 3.1.3 | [zoomable pyramids](reading.md#writing-files) (`to_zarr_pyramid`) |
-| `test` | pytest, pytest-cov, xarray, zarr | running the [test suite](testing.md) |
+| `test` | pytest, pytest-cov, xarray, netCDF4, zarr | running the [test suite](testing.md) |
 
 ```bash
 pip install SurfaceTopography[mpi]
 ```
 
-!!! warning "Compile mpi4py, muGrid and netCDF4 against your MPI library"
+!!! warning "Compile mpi4py and muGrid against your MPI library"
     The wheels of mpi4py and muGrid on PyPI may be built against a different
     MPI library than the one your `mpirun` belongs to, or without MPI at all.
     Build them from source against the MPI library of your system:
@@ -37,9 +37,8 @@ pip install SurfaceTopography[mpi]
     CC=mpicc CXX=mpicxx pip install --no-binary mpi4py --no-binary muGrid SurfaceTopography[mpi]
     ```
 
-    Parallel NetCDF I/O additionally needs a netCDF4 built with parallel
-    (PnetCDF or parallel HDF5) support. `muGrid.has_mpi` tells whether muGrid
-    was compiled with MPI.
+    `muGrid.has_mpi` tells whether muGrid was compiled with MPI. Parallel
+    NetCDF I/O runs through MPI I/O (NuMPI) and needs no NetCDF library.
 
 ## Building from source
 

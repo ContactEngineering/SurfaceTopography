@@ -25,14 +25,12 @@
 #
 
 import json
-import struct
+import os
 
 import dateutil.parser
 import numpy as np
-
-# We run serial I/O through scipy. This has several advantages:
-# 1) lightweight, 2) can handle streams
-from scipy.io import netcdf_file
+from NuMPI import MPI
+from NuMPI.IO.NetCDF3 import NetCDF3File, NotNetCDFError, TruncatedFileError
 
 from ..Exceptions import CorruptFile, FileFormatMismatch, MetadataAlreadyFixedByFile
 from ..HeightContainer import NonuniformLineScanInterface, UniformTopographyInterface
@@ -40,185 +38,63 @@ from ..NonuniformLineScan import NonuniformLineScan
 from ..Support.JSON import ExtendedJSONEncoder
 from ..Support.UnitConversion import mangle_length_unit_ascii, mangle_length_unit_utf8
 from ..UniformLineScanAndTopography import Topography, UniformLineScan
-from .common import check_stream_size
 from .Reader import ChannelInfo, MagicMatch, ReaderBase
 
-format_to_scipy_version = {"NETCDF3_CLASSIC": 1, "NETCDF3_64BIT_OFFSET": 2}
+# NetCDF files are read and written by NuMPI's `NetCDF3File`: through MPI I/O
+# for a file name, and through plain Python I/O for a stream. It transfers
+# rectangular windows of a variable, so the heights are converted block by
+# block and never held twice.
 
+#: Versions of the classic format by the names the netCDF library gives them
+format_to_version = {
+    "NETCDF3_CLASSIC": 1,
+    "NETCDF3_64BIT_OFFSET": 2,
+    "NETCDF3_64BIT_DATA": 5,
+}
 
-# we subclass the netcdf_file class such that it
-# is not closed by garbage collector in case of file streams
 #: Number of values written to a NetCDF variable at a time
 _WRITE_BLOCK_SIZE = 2**20
 
-#: What `_SpecialNetCDFFile` uses of scipy's `netcdf_file` that is not part of
-#: its interface
-_SCIPY_INTERNALS = ("_pack_begin", "_write_var_padding")
-
-
-class _SpecialNetCDFFile(netcdf_file):
-    """
-    `scipy.io.netcdf_file` that does not close a stream it was given, and
-    that can write a variable from an array without holding the data twice.
-
-    scipy keeps the data of every variable in an array of the file's byte
-    order and converts that to bytes as a whole when the file is written:
-    for a variable assigned from an array, three copies of the data exist at
-    that moment. `write_streamed` assigns nothing; the variable is converted
-    and written block by block when the file is written (`_write_var_data`).
-    The file is the same, byte for byte.
-    """
-
-    def close(self):
-        if self.filename != "None":
-            super().close()
-        else:
-            self.flush()
-        # we want to disable calling closing the file
-        # in case of file streams
-
-    __del__ = close
-
-    def write_streamed(self, name, data):
-        """
-        Have the variable `name` take its values from the array `data`,
-        which must not change before the file is closed. Stands in for
-        `variable[...] = data`.
-        """
-        var = self.variables[name]
-        if len(data) == 0:
-            var[...] = data
-            return
-        # The first row is assigned the usual way: with `maskandscale` this
-        # records the missing value in the attributes of the variable
-        var[0:1] = data[0:1]
-        if var.isrec or not all(hasattr(self, attr) for attr in _SCIPY_INTERNALS):
-            # Not as this class knows scipy to write a variable
-            self._assign(var, data)
-            return
-        # Through `__dict__`: an attribute set on a `netcdf_file` becomes an
-        # attribute of the NetCDF file
-        self.__dict__.setdefault("_streamed", {})[name] = data
-
-    @staticmethod
-    def _assign(var, data):
-        """`var[...] = data` in blocks, which spares the copies of the
-        conversion at full size (but not scipy's own of the variable)"""
-        for rows in _blocks(data):
-            var[rows] = data[rows]
-
-    def _write_var_data(self, name):
-        data = self.__dict__.get("_streamed", {}).get(name)
-        if data is None:
-            return super()._write_var_data(name)
-        var = self.variables[name]
-        if not all(hasattr(var, attr) for attr in ("_begin", "_vsize")):
-            # Not as this class knows scipy to write a variable
-            self._assign(var, data)
-            return super()._write_var_data(name)
-
-        # Set begin in file header (as `netcdf_file._write_var_data` does)
-        begin = self.fp.tell()
-        self.fp.seek(var._begin)
-        self._pack_begin(begin)
-        self.fp.seek(begin)
-
-        # Convert and write the data block by block
-        for rows in _blocks(data):
-            block = data[rows]
-            if var.maskandscale:
-                # As `netcdf_variable.__setitem__` converts what it is assigned
-                block = (block - var._attributes.get("add_offset", 0.0)) / var._attributes.get(
-                    "scale_factor", 1.0
-                )
-                block = np.ma.asarray(block).filled(var._attributes["_FillValue"])
-            self.fp.write(np.ascontiguousarray(block, dtype=var.data.dtype).tobytes())
-        self._write_var_padding(var, var._vsize - var.data.size * var.data.itemsize)
+#: Value stored for undefined heights (the default fill value of the netCDF
+#: library); the undefined points are also marked in the variable `mask`
+_FILL_VALUE = 9.9692099683868690e36
 
 
 def _blocks(data):
     """Slices that split the first axis of `data` into blocks of about
     `_WRITE_BLOCK_SIZE` values"""
+    if len(data) == 0:
+        return []
     rows = max(1, _WRITE_BLOCK_SIZE // max(1, data[0].size))
     return [slice(i, i + rows) for i in range(0, len(data), rows)]
 
 
-# Sizes of the NetCDF 3 data types byte, char, short, int, float, double
-_NETCDF3_TYPE_SIZES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 4, 6: 8}
+def _file_name_or_stream(fobj):
+    if hasattr(fobj, "read") or hasattr(fobj, "write"):
+        return fobj
+    return os.fspath(fobj)
 
 
-def _netcdf3_data_end(f):
+def _read_variable(var, subdomain_locations=None, nb_subdomain_grid_pts=None):
     """
-    Offset of the end of the data of a classic NetCDF (version 3) file,
-    computed from the offsets (`begin`), dimensions and types of all
-    variables in its header. Raises `CorruptFile` if the header itself is
-    truncated.
-
-    The sizes are computed from dimensions and types rather than taken from
-    `vsize`, which is rounded up to four bytes (also for a single record
-    variable, whose records are stored without padding) and is meaningless
-    for variables larger than 4 GiB. Padding after the last values is not
-    required to be present.
+    Read a variable (or a window of it). Missing values (those equal to the
+    attribute `_FillValue` or `missing_value`, or outside the valid range)
+    are masked, and `scale_factor` and `add_offset` are applied. Returns a
+    masked array only if a value is masked.
     """
-    def read(nb_bytes):
-        data = f.read(nb_bytes)
-        if len(data) < nb_bytes:
-            raise CorruptFile("The file ended within the NetCDF header; it is probably truncated.")
-        return data
-
-    def read_uint():
-        return struct.unpack(">I", read(4))[0]
-
-    def skip_name():
-        length = read_uint()
-        read(length + (-length % 4))
-
-    def skip_attributes():
-        read_uint()  # NC_ATTRIBUTE or ABSENT
-        for _ in range(read_uint()):
-            skip_name()
-            nc_type, nb_elements = read_uint(), read_uint()
-            nb_bytes = nb_elements * _NETCDF3_TYPE_SIZES[nc_type]
-            read(nb_bytes + (-nb_bytes % 4))
-
-    magic = read(4)
-    offset_format = ">Q" if magic[3] == 2 else ">I"  # 64-bit offsets for version 2
-    nb_records = read_uint()
-    read_uint()  # NC_DIMENSION or ABSENT
-    dimension_lengths = []
-    for _ in range(read_uint()):
-        skip_name()
-        dimension_lengths += [read_uint()]
-    skip_attributes()
-    read_uint()  # NC_VARIABLE or ABSENT
-    end = 0
-    record_variables = []
-    for _ in range(read_uint()):
-        skip_name()
-        dimension_ids = [read_uint() for _ in range(read_uint())]
-        skip_attributes()
-        nc_type = read_uint()
-        read_uint()  # vsize
-        begin, = struct.unpack(offset_format, read(struct.calcsize(offset_format)))
-        lengths = [dimension_lengths[i] for i in dimension_ids]
-        is_record_variable = len(lengths) > 0 and lengths[0] == 0  # Unlimited dimension
-        if is_record_variable:
-            lengths = lengths[1:]  # Size of a single record
-        size = int(np.prod(lengths, dtype=np.int64)) * _NETCDF3_TYPE_SIZES[nc_type]
-        if is_record_variable:
-            record_variables += [(begin, size)]
-        else:
-            end = max(end, begin + size)
-    if record_variables and nb_records not in (0, 0xFFFFFFFF):
-        # Records are stored one after another, each variable padded to four
-        # bytes within a record; a single record variable is not padded
-        if len(record_variables) == 1:
-            record_size = record_variables[0][1]
-        else:
-            record_size = sum(size + (-size % 4) for _, size in record_variables)
-        end = max(end, *(begin + (nb_records - 1) * record_size + size for begin, size in record_variables))
-    f.seek(0)
-    return end
+    data = var.read(subdomain_locations, nb_subdomain_grid_pts, masked=True)
+    mask = np.ma.getmask(data)
+    data = np.ma.getdata(data)
+    scale_factor = var.attributes.get("scale_factor")
+    add_offset = var.attributes.get("add_offset")
+    if scale_factor is not None or add_offset is not None:
+        # In double precision: packed integers would overflow, and single
+        # precision loses the heights next to a large offset
+        data = np.asarray(data, dtype=np.float64) * (1.0 if scale_factor is None else scale_factor) \
+            + (0.0 if add_offset is None else add_offset)
+    if mask is not np.ma.nomask:
+        data = np.ma.masked_array(data, mask=mask)
+    return data
 
 
 class NCReader(ReaderBase):
@@ -289,58 +165,37 @@ variables:
 
     def __init__(self, fobj, communicator=None):
         self._nc = None
-        self._var_kwargs = {}  # Keywords arguments to attach to variable creation
         if callable(fobj):
             fobj = fobj()
+        fobj = _file_name_or_stream(fobj)
         if communicator is not None and communicator.size > 1:
-            # For parallel I/O we need netCDF4
-            from netCDF4 import Dataset
-
-            self._nc = Dataset(
-                fobj,
-                "r",
-                parallel=True,
-                comm=communicator,
-                format="NETCDF3_64BIT_OFFSET",
-            )
+            comm = communicator
         else:
-            # We need to check magic ourselves if this is a stream because
-            # netcdf_file may close the stream in case of error, probably
-            # because of garbage collection
-            if hasattr(fobj, "seek"):
-                magic = fobj.read(3)
-                if not magic == b"CDF":
-                    raise TypeError("File or stream is not a valid NetCDF 3 file")
-                # we must rewind the file
-                fobj.seek(0)
-                # scipy fails with numpy errors on truncated files
-                check_stream_size(fobj, _netcdf3_data_end(fobj))
-            else:
-                with open(fobj, "rb") as f:
-                    if f.read(3) == b"CDF":
-                        f.seek(0)
-                        check_stream_size(f, _netcdf3_data_end(f))
-
-            self._nc = _SpecialNetCDFFile(fobj, "r", maskandscale=True)
+            comm = MPI.COMM_SELF
+        try:
+            self._nc = NetCDF3File(fobj, "r", comm=comm)
+        except NotNetCDFError:
+            raise TypeError("File or stream is not a valid NetCDF 3 file") from None
+        except TruncatedFileError as exc:
+            raise CorruptFile(f"{exc} The file is probably truncated.") from None
 
         self._communicator = communicator
-        self._n_dim = self._nc.dimensions["n"] if "n" in self._nc.dimensions else None
-        self._x_dim = self._nc.dimensions["x"] if "x" in self._nc.dimensions else None
-        self._y_dim = self._nc.dimensions["y"] if "y" in self._nc.dimensions else None
-        self._x_var = self._nc.variables["x"] if "x" in self._nc.variables else None
-        self._y_var = self._nc.variables["y"] if "y" in self._nc.variables else None
-        if "heights" not in self._nc.variables:
+        dimensions = self._nc.dimensions
+        variables = self._nc.variables
+        self._n_dim = dimensions.get("n")
+        self._x_dim = dimensions.get("x")
+        self._y_dim = dimensions.get("y")
+        self._x_var = variables.get("x")
+        self._y_var = variables.get("y")
+        self._heights_var = variables.get("heights")
+        self._mask_var = variables.get("mask")
+        if self._heights_var is None:
             # This is a NetCDF file, but not one written according to the
             # conventions described above (e.g. a GXSM file)
-            self._heights_var = None
             self.close()
             raise FileFormatMismatch(
                 "NetCDF file does not contain a variable named 'heights'."
             )
-        self._heights_var = self._nc.variables["heights"]
-        self._mask_var = (
-            self._nc.variables["mask"] if "mask" in self._nc.variables else None
-        )
 
         # The following information may be missing from the NetCDF file
         self._physical_sizes = None
@@ -348,11 +203,12 @@ variables:
         self._unit = None
         self._info = {}
 
+        def attribute(var, name):
+            return None if var is None else var.attributes.get(name)
+
         # Deserialize info dictionary, if present
-        try:
-            self._info = json.loads(self._nc.json)
-        except AttributeError:
-            pass
+        if "json" in self._nc.attributes:
+            self._info = json.loads(self._nc.attributes["json"])
 
         if "acquisition_time" in self._info:
             self._info["acquisition_time"] = dateutil.parser.parse(
@@ -365,100 +221,64 @@ variables:
             pass
         else:
             # This is a uniform topography...
+            sx = attribute(self._x_var, "length")
+            sy = attribute(self._y_var, "length")
             if self._y_var is not None:
                 # ...and it is 2D
-                try:
-                    self._physical_sizes = (
-                        float(self._x_var.length),
-                        float(self._y_var.length),
-                    )
-                except AttributeError:
-                    pass
-            else:
+                if sx is not None and sy is not None:
+                    self._physical_sizes = (float(sx), float(sy))
+            elif sx is not None:
                 # ...and it is 1D (a line scan)
-                try:
-                    self._physical_sizes = (float(self._x_var.length),)
-                except AttributeError:
-                    pass
+                self._physical_sizes = (float(sx),)
 
         # Determine if the topography is periodic
-        try:
-            self._periodic = self._x_var.periodic != 0
-        except AttributeError:
-            pass
+        periodic = attribute(self._x_var, "periodic")
+        if periodic is not None:
+            self._periodic = bool(periodic != 0)
 
         # Determine unit of topography
-        try:
-            self._unit = mangle_length_unit_utf8(self._x_var.unit)
-        except AttributeError:
-            pass
+        unit = attribute(self._x_var, "unit")
+        if unit is not None:
+            self._unit = mangle_length_unit_utf8(unit)
 
         # Check unit consistency
-        if self._y_var is not None:
-            try:
-                y_unit = mangle_length_unit_utf8(self._y_var.unit)
-            except AttributeError:
-                y_unit = None
-            if y_unit is not None and y_unit != self._unit:
-                raise ValueError("Units for x- and y-coordinate in NetCDF file differ.")
+        y_unit = attribute(self._y_var, "unit")
+        if y_unit is not None and mangle_length_unit_utf8(y_unit) != self._unit:
+            raise ValueError("Units for x- and y-coordinate in NetCDF file differ.")
 
-        try:
-            heights_unit = mangle_length_unit_utf8(self._heights_var.unit)
-        except AttributeError:
-            heights_unit = None
-        if heights_unit is not None and heights_unit != self._unit:
+        heights_unit = attribute(self._heights_var, "unit")
+        if heights_unit is not None and mangle_length_unit_utf8(heights_unit) != self._unit:
             raise ValueError(
                 "Units for x-coordinate and heights in NetCDF file differ."
             )
 
     def __del__(self):
-        self.close()
+        try:
+            self.close()
+        except Exception:
+            # E.g. MPI is finalized already when the interpreter exits
+            pass
 
     def close(self):
-        if self._nc is not None:
-            if self._x_var is not None:
-                del self._x_var
-            if self._y_var is not None:
-                del self._y_var
-            if self._heights_var is not None:
-                del self._heights_var
-
-            del self._nc
-            self._nc = None
+        nc, self._nc = getattr(self, "_nc", None), None
+        if nc is not None:
+            nc.close()
 
     @property
     def channels(self):
         if self._x_dim is not None:
             # This is a uniform topography
             uniform = True
-            try:
-                # netCDF4
-                nx = self._x_dim.size
-            except AttributeError:
-                # scipy.io.netcdf_file
-                nx = self._x_dim
-            nb_grid_pts = (nx,)
+            nb_grid_pts = (self._x_dim,)
             if self._y_dim is not None:
                 # This is a 2D topography
-                try:
-                    # netCDF4
-                    ny = self._y_dim.size
-                except AttributeError:
-                    # scipy.io.netcdf_file
-                    ny = self._y_dim
-                nb_grid_pts = (nx, ny)
+                nb_grid_pts = (self._x_dim, self._y_dim)
         else:
             # This is a nonuniform line scan; the number of points is stored
             # in the 'n' dimension (there is no 'x' dimension here, which is
             # why we ended up in this branch)
             uniform = False
-            try:
-                # netCDF4
-                nx = self._n_dim.size
-            except AttributeError:
-                # scipy.io.netcdf_file
-                nx = self._n_dim
-            nb_grid_pts = (nx,)
+            nb_grid_pts = (self._n_dim,)
         return [
             ChannelInfo(
                 self,
@@ -474,6 +294,20 @@ variables:
                 info=self._info,
             )
         ]
+
+    def _heights(self, subdomain_locations=None, nb_subdomain_grid_pts=None):
+        """The heights (or a window of them), with undefined points masked"""
+        heights = _read_variable(
+            self._heights_var, subdomain_locations, nb_subdomain_grid_pts
+        )
+        if self._mask_var is not None:
+            mask = self._mask_var.read(subdomain_locations, nb_subdomain_grid_pts) != 0
+            if mask.any():
+                heights = np.ma.masked_array(
+                    np.ma.getdata(heights), mask=mask | np.ma.getmaskarray(heights)
+                    if np.ma.isMaskedArray(heights) else mask
+                )
+        return heights
 
     def topography(
         self,
@@ -498,15 +332,8 @@ variables:
         _info = self._info.copy()
         _info.update(info)
 
-        heights = self._heights_var[...]
-        if self._mask_var is not None:
-            heights = np.ma.masked_where(self._mask_var[...], heights)
-        if not np.ma.is_masked(heights):
-            # If is it not masked, make sure it becomes a proper numpy array
-            heights = np.array(heights)
-        heights = heights.copy()
-
         if subdomain_locations is None and nb_subdomain_grid_pts is None:
+            heights = self._heights()
             if self._x_dim is not None:
                 physical_sizes = self._check_physical_sizes(
                     physical_sizes, self._physical_sizes
@@ -544,7 +371,7 @@ variables:
 
                 # This is a nonuniform line scan
                 topo = NonuniformLineScan(
-                    self._x_var[...].copy(), heights, unit=unit, info=_info
+                    _read_variable(self._x_var), heights, unit=unit, info=_info
                 )
         else:
             if self._y_dim is None:
@@ -556,17 +383,32 @@ variables:
                 physical_sizes, self._physical_sizes
             )
 
-            topo = Topography(
-                heights,
-                physical_sizes,
-                periodic=self._periodic if periodic is None else periodic,
-                decomposition="domain",
-                subdomain_locations=subdomain_locations,
-                nb_subdomain_grid_pts=nb_subdomain_grid_pts,
-                communicator=self.communicator,
-                unit=unit,
-                info=_info,
-            )
+            if self._communicator is not None and self._communicator.size > 1:
+                # Every process reads its subdomain only
+                topo = Topography(
+                    self._heights(subdomain_locations, nb_subdomain_grid_pts),
+                    physical_sizes,
+                    periodic=self._periodic if periodic is None else periodic,
+                    decomposition="subdomain",
+                    nb_grid_pts=(self._x_dim, self._y_dim),
+                    subdomain_locations=subdomain_locations,
+                    nb_subdomain_grid_pts=nb_subdomain_grid_pts,
+                    communicator=self.communicator,
+                    unit=unit,
+                    info=_info,
+                )
+            else:
+                topo = Topography(
+                    self._heights(),
+                    physical_sizes,
+                    periodic=self._periodic if periodic is None else periodic,
+                    decomposition="domain",
+                    subdomain_locations=subdomain_locations,
+                    nb_subdomain_grid_pts=nb_subdomain_grid_pts,
+                    communicator=self.communicator,
+                    unit=unit,
+                    info=_info,
+                )
 
         if height_scale_factor is not None:
             if "unit" in _info:
@@ -588,113 +430,140 @@ variables:
     topography.__doc__ = ReaderBase.topography.__doc__
 
 
-def write_nc_uniform(topography, fobj, format="NETCDF3_64BIT_OFFSET"):
+def _version(format):
+    if format is None:
+        # CDF-2, and CDF-5 only for data that CDF-2 cannot hold
+        return None
+    try:
+        return format_to_version[format]
+    except KeyError:
+        raise ValueError(
+            f"Unknown NetCDF format '{format}'; it must be one of "
+            f"{', '.join(format_to_version)}."
+        ) from None
+
+
+def write_nc_uniform(topography, fobj, format=None):
     """
     Write topography into a NetCDF file.
+
+    The heights are written block by block, so that no second copy of them
+    is made. Undefined points are stored as the fill value of the variable
+    `heights` and marked in the variable `mask`.
 
     Parameters
     ----------
     topography : :obj:`SurfaceTopography`
         The topography to write to disk.
     fobj : str or stream
-        Name of the NetCDF file or file stream
-    format : str
-        NetCDF file format. Default is 'NETCDF3_64BIT_OFFSET'.
+        Name of the NetCDF file or file stream. A domain-decomposed
+        topography on more than one MPI process needs a file name.
+    format : str, optional
+        NetCDF file format: 'NETCDF3_CLASSIC', 'NETCDF3_64BIT_OFFSET' or
+        'NETCDF3_64BIT_DATA'. By default 'NETCDF3_64BIT_OFFSET', and
+        'NETCDF3_64BIT_DATA' for the rare topography that the former cannot
+        hold (a mask of 4 GiB or more, i.e. beyond 65,536 x 65,536 points).
     """
-    if topography.communicator is not None and topography.communicator.size > 1:
-        from netCDF4 import Dataset, default_fillvals
-
-        kwargs = dict(
-            format=format,
-            parallel=topography.is_domain_decomposed,
-            comm=topography.communicator,
-        )
-        var_kwargs = {"fill_value": default_fillvals["f8"]}
-    else:
-        Dataset = _SpecialNetCDFFile
-        kwargs = dict(version=format_to_scipy_version[format], maskandscale=True)
-        var_kwargs = {}
-    if not topography.is_domain_decomposed and topography.communicator.rank > 0:
+    communicator = topography.communicator
+    decomposed = topography.is_domain_decomposed and communicator is not None and communicator.size > 1
+    if not decomposed and communicator is not None and communicator.rank > 0:
         # Only the root rank writes the file if the topography is not
         # decomposed; with `rank > 1` both ranks 0 and 1 would write the
         # same file concurrently and corrupt it
         return
-    with Dataset(fobj, "w", **kwargs) as nc:
+    root = not decomposed or communicator.rank == 0
+
+    with NetCDF3File(
+        _file_name_or_stream(fobj), "w",
+        comm=communicator if decomposed else MPI.COMM_SELF,
+        version=_version(format),
+    ) as nc:
         # Serialize info dictionary as JSON and write to NetCDF file
         info = topography.info.copy()
         if info != {}:
-            nc.json = json.dumps(info, ensure_ascii=True, cls=ExtendedJSONEncoder)
+            nc.attributes["json"] = json.dumps(info, ensure_ascii=True, cls=ExtendedJSONEncoder)
 
-        # Create dimensions and heights variable
         try:
             nx, ny = topography.nb_grid_pts
         except ValueError:
             (nx,) = topography.nb_grid_pts
 
-        nc.createDimension("x", nx)
+        unit = {}
+        if topography.unit is not None:
+            # ASCII, as older versions of this reader expect
+            unit = {"unit": mangle_length_unit_ascii(topography.unit)}
+
+        nc.create_dimension("x", nx)
         if topography.dim > 1:
-            nc.createDimension("y", ny)
+            nc.create_dimension("y", ny)
             spatial = ("x", "y")
-            heights_var = nc.createVariable("heights", "f8", spatial, **var_kwargs)
         else:
             spatial = ("x",)
-            heights_var = nc.createVariable("heights", "f8", spatial, **var_kwargs)
 
-        # Storing and retrieving masked arrays does not work reliably in
-        # NetCDF. We need to store the mask explicitly.
-        mask_var = None
-        if topography.has_undefined_data:
-            mask_var = nc.createVariable("mask", "b", spatial, **var_kwargs)
-            mask_var.maskandscale = False  # numpy-2: _FillValue overflows
+        # The variables are stored in the order they are created in. The
+        # heights come last: the last variable of a file may exceed 4 GiB.
 
         # Create variables for x- and y-positions, but only if physical_sizes
         # exist. (physical_sizes should always exist, but who knows...)
+        x_var = y_var = None
         if topography.physical_sizes is not None:
             try:
                 sx, sy = topography.physical_sizes
             except ValueError:
                 (sx,) = topography.physical_sizes
-
-            x_var = nc.createVariable("x", "f8", ("x",), **var_kwargs)
-            x_var.length = sx
-
-            x_var.periodic = 1 if topography.is_periodic else 0
-            if topography.unit is not None:
-                # scipy.io.netcdf_file does not support UTF-8
-                x_var.unit = mangle_length_unit_ascii(topography.unit)
-
-            x_var[...] = np.arange(nx) / nx * sx
+            periodic = 1 if topography.is_periodic else 0
+            x_var = nc.create_variable(
+                "x", "f8", ("x",), {"length": float(sx), "periodic": periodic, **unit}
+            )
             if topography.dim > 1:
-                y_var = nc.createVariable("y", "f8", ("y",), **var_kwargs)
+                y_var = nc.create_variable(
+                    "y", "f8", ("y",), {"length": float(sy), "periodic": periodic, **unit}
+                )
 
-                y_var.length = sy
-                y_var.periodic = 1 if topography.is_periodic else 0
-                if topography.unit is not None:
-                    # scipy.io.netcdf_file does not support UTF-8
-                    y_var.unit = mangle_length_unit_ascii(topography.unit)
-                y_var[...] = np.arange(ny) / ny * sy
+        # Storing and retrieving masked arrays does not work reliably in
+        # NetCDF. We need to store the mask explicitly.
+        mask_var = None
+        if topography.has_undefined_data:
+            mask_var = nc.create_variable("mask", "i1", spatial)
 
+        heights_attributes = dict(unit)
+        if mask_var is not None:
+            heights_attributes["_FillValue"] = _FILL_VALUE
+        heights_var = nc.create_variable("heights", "f8", spatial, heights_attributes)
+
+        if x_var is not None:
+            x_var.write(np.arange(nx) / nx * sx if root else None)
+        if y_var is not None:
+            y_var.write(np.arange(ny) / ny * sy if root else None)
+
+        # Block by block: filling the undefined points and the conversion to
+        # the byte order of the file then need the memory of a block, not of
+        # the heights of the process
         h = topography.heights()
-        if topography.is_domain_decomposed:
-            heights_var.set_collective(True)
-            heights_var[topography.subdomain_slices] = h
-            if mask_var is not None:
-                mask_var[topography.subdomain_slices] = np.ma.getmask(h)
+        blocks = _blocks(h)
+        nb_blocks = len(blocks)
+        if decomposed:
+            # Writes are collective, so every process makes as many as the
+            # one with the most blocks; those that have run out write nothing
+            location = tuple(topography.subdomain_locations)
+            nb_blocks = communicator.allreduce(nb_blocks, op=MPI.MAX)
         else:
-            if isinstance(nc, _SpecialNetCDFFile):
-                # Written from `h` as the file is closed, without a copy
-                nc.write_streamed("heights", h)
-                if mask_var is not None:
-                    nc.write_streamed("mask", np.ma.getmaskarray(h))
-            else:
-                heights_var[...] = h
-                if mask_var is not None:
-                    mask_var[...] = np.ma.getmask(h)
-        if topography.unit is not None:
-            heights_var.unit = mangle_length_unit_ascii(topography.unit)
+            location = (0,) * h.ndim
+
+        def write(var, get):
+            for i in range(nb_blocks):
+                if i < len(blocks):
+                    rows = blocks[i]
+                    var.write(get(h[rows]), (location[0] + rows.start,) + location[1:])
+                else:
+                    var.write(None)
+
+        if mask_var is not None:
+            write(mask_var, np.ma.getmaskarray)
+        write(heights_var, lambda block: np.ma.filled(block, _FILL_VALUE))
 
 
-def write_nc_nonuniform(line_scan, fobj, format="NETCDF3_64BIT_OFFSET"):
+def write_nc_nonuniform(line_scan, fobj, format=None):
     """
     Write nonuniform line scan into a NetCDF file.
 
@@ -704,16 +573,17 @@ def write_nc_nonuniform(line_scan, fobj, format="NETCDF3_64BIT_OFFSET"):
         The topography to write to disk.
     fobj : str or stream
         Name of the NetCDF file or file stream
-    format : str
-        NetCDF file format. Default is 'NETCDF3_64BIT_OFFSET'.
+    format : str, optional
+        NetCDF file format: 'NETCDF3_CLASSIC', 'NETCDF3_64BIT_OFFSET' or
+        'NETCDF3_64BIT_DATA'. (Default: 'NETCDF3_64BIT_OFFSET')
     """
     if line_scan.communicator is not None and line_scan.communicator.size > 1:
         raise RuntimeError(
             "Parallel writing is not supported for nonuniform line scans"
         )
 
-    with _SpecialNetCDFFile(
-        fobj, "w", version=format_to_scipy_version[format], maskandscale=True
+    with NetCDF3File(
+        _file_name_or_stream(fobj), "w", comm=MPI.COMM_SELF, version=_version(format)
     ) as nc:
         # Serialize info dictionary as JSON and write to NetCDF file
         info = line_scan.info.copy()
@@ -723,20 +593,20 @@ def write_nc_nonuniform(line_scan, fobj, format="NETCDF3_64BIT_OFFSET"):
         except KeyError:
             pass
         if info != {}:
-            nc.json = json.dumps(info, cls=ExtendedJSONEncoder)
+            nc.attributes["json"] = json.dumps(info, cls=ExtendedJSONEncoder)
 
         (nx,) = line_scan.nb_grid_pts
 
-        nc.createDimension("n", nx)
+        nc.create_dimension("n", nx)
 
-        x_var = nc.createVariable("x", "f8", ("n",))
-        heights_var = nc.createVariable("heights", "f8", ("n",))
-
-        x_var[...] = line_scan.positions()
+        unit = {}
         if line_scan.unit is not None:
-            # scipy.io.netcdf_file does not support UTF-8
-            x_var.unit = mangle_length_unit_ascii(line_scan.unit)
-        heights_var[...] = line_scan.heights()
+            unit = {"unit": mangle_length_unit_ascii(line_scan.unit)}
+        x_var = nc.create_variable("x", "f8", ("n",), unit)
+        heights_var = nc.create_variable("heights", "f8", ("n",))
+
+        x_var.write(line_scan.positions())
+        heights_var.write(line_scan.heights())
 
 
 # Register analysis functions from this module

@@ -436,8 +436,8 @@ MPI support is optional. The serial package depends on
 [NuMPI](https://github.com/ComputationalMechanics/NuMPI), which provides a
 stub of the `mpi4py` interface (`NuMPI.MPI`) for a single process and serial
 FFTs. The extra `mpi` (`pip install SurfaceTopography[mpi]`, see
-[installation](installation.md)) adds `mpi4py`, muGrid (parallel FFTs) and
-netCDF4 (parallel I/O), which must be compiled against the same MPI library.
+[installation](installation.md)) adds `mpi4py` and muGrid (parallel FFTs),
+which must be compiled against the same MPI library.
 
 ### Decomposition
 
