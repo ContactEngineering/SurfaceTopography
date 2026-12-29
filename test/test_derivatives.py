@@ -26,6 +26,7 @@
 Test derivatives
 """
 import os
+import tracemalloc
 
 import numpy as np
 import pytest
@@ -492,3 +493,80 @@ def test_discrete_derivative_validation():
         op.stencil[0] = 2
     with pytest.raises(ValueError):
         op.lbounds[0] = 2
+
+
+def _derivative_from_interpolation(topography, n, scale_factor, op):
+    """Reference: evaluate the interpolated heights at every stencil point"""
+    nb_grid_pts = np.array(topography.nb_grid_pts)
+    interpolator = topography.interpolate_linear()
+    indices = np.indices(nb_grid_pts)
+    result = np.zeros(nb_grid_pts)
+    for k, coefficient in np.ndenumerate(op.stencil):
+        if coefficient != 0:
+            positions = [
+                (i + (lower + o) * s) * p
+                for i, lower, o, s, p in zip(indices, op.lbounds, k, scale_factor, topography.pixel_size)
+            ]
+            result += coefficient * interpolator(*positions, periodic=True)
+    if not topography.is_periodic:
+        result = trim_nonperiodic(result, scale_factor, op)
+    direction = Derivative._operator_direction(op)
+    return result / (scale_factor[direction] * topography.pixel_size[direction]) ** n
+
+
+@pytest.mark.parametrize("periodic", [True, False])
+@pytest.mark.parametrize("scale_factor", [(1, 1), (2, 3), (1.3, 2.8), (0.4, 0.3), (7.5, 9)])
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_scaled_derivative_matches_interpolated_heights(n, scale_factor, periodic):
+    # Large enough for several blocks of rows
+    h = np.random.default_rng(2).random((600, 500))
+    t = Topography(h, (3.0, 2.0), periodic=periodic)
+    derivatives = t.derivative(n, scale_factor=[scale_factor])
+    for (d,), op in zip(derivatives, Derivative._get_default_derivative_operator(n, 2)):
+        reference = _derivative_from_interpolation(t, n, scale_factor, op)
+        np.testing.assert_allclose(d, reference, atol=1e-9 * np.abs(reference).max())
+
+    line = UniformLineScan(h[:, 0], 3.0, periodic=periodic)
+    (d,) = line.derivative(n, scale_factor=[scale_factor[0]])
+    op = Derivative._get_default_derivative_operator(n, 1)
+    reference = _derivative_from_interpolation(line, n, scale_factor[:1], op)
+    np.testing.assert_allclose(d, reference, atol=1e-9 * np.abs(reference).max())
+
+
+def test_stencil_larger_than_the_data():
+    t = Topography(np.random.default_rng(3).random((5, 6)), (5.0, 6.0), periodic=True)
+    dx, dy = t.derivative(1, scale_factor=13)
+    np.testing.assert_allclose(dx * 13, np.roll(t.heights(), -13, axis=0) - t.heights())
+    np.testing.assert_allclose(dy * 13, np.roll(t.heights(), -13, axis=1) - t.heights(), atol=1e-12)
+
+    t = Topography(t.heights(), (5.0, 6.0), periodic=False)
+    dx, dy = t.derivative(1, scale_factor=13)
+    assert dx.size == dy.size == 0
+
+
+@pytest.mark.parametrize("interpolation", ["disable", "linear"])
+def test_undefined_point_makes_its_derivatives_undefined(interpolation):
+    h = np.random.default_rng(4).random((8, 8))
+    mask = np.zeros_like(h, dtype=bool)
+    mask[4, 5] = True
+    t = Topography(np.ma.masked_array(h, mask=mask), (8.0, 8.0), periodic=True)
+    dx, dy = t.derivative(1, scale_factor=2, interpolation=interpolation)
+    assert dx.mask[4, 5] and dx.mask[2, 5]
+    assert dy.mask[4, 5] and dy.mask[4, 3]
+    # Only the neighborhood of the undefined point is affected
+    assert dx.mask.sum() <= 6
+    np.testing.assert_allclose(dx[6], (h[0] - h[6]) / 2)
+
+
+def test_memory_of_derivative():
+    """The derivatives are the only arrays of the size of the heights"""
+    t = Topography(np.random.default_rng(5).random((1024, 1024)), (1.0, 1.0), periodic=False)
+    for scale_factor in [1, 2.3]:
+        tracemalloc.start()
+        try:
+            t.derivative(1, scale_factor=scale_factor)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        # Two directions, and temporary arrays of blocks and boolean flags
+        assert peak < 2.6 * t.heights().nbytes

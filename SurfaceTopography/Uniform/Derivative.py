@@ -25,6 +25,8 @@
 
 """Compute derivatives of uniform line scans and topographies"""
 
+import itertools
+
 import numpy as np
 
 from ..Exceptions import UndefinedDataError
@@ -277,21 +279,10 @@ def _get_default_derivative_operator(n, dim):
         )
 
 
-def trim_nonperiodic(arr, scale_factor, op):
+def _nonperiodic_slices(scale_factor, op):
     """
-    Trim the outer edges of an array that contains derivatives computed under
-    the assumption of periodicity. (These values at the outer edge will simply
-    be wrong.)
-
-    Parameters
-    ----------
-    arr : np.ndarray
-        Array to be trimmed.
-    scale_factor : np.ndarray
-        Factor that scales the stencil in each Cartesian direction.
-    op : DiscreteDerivative
-        Derivative operator that contains information about the size of the
-        stencil.
+    Slices (one per dimension) of the points at which the scaled stencil of
+    `op` stays inside the data; see `trim_nonperiodic`.
     """
     if not isinstance(op, DiscreteDerivative):
         raise ValueError("Can only trim edges for discrete derivatives.")
@@ -313,7 +304,102 @@ def trim_nonperiodic(arr, scale_factor, op):
             right = None
         trimmed_slice += [slice(int(left), None if right is None else int(right))]
 
-    return arr[tuple(trimmed_slice)]
+    return tuple(trimmed_slice)
+
+
+def trim_nonperiodic(arr, scale_factor, op):
+    """
+    Trim the outer edges of an array that contains derivatives computed under
+    the assumption of periodicity. (These values at the outer edge will simply
+    be wrong.)
+
+    Parameters
+    ----------
+    arr : np.ndarray
+        Array to be trimmed.
+    scale_factor : np.ndarray
+        Factor that scales the stencil in each Cartesian direction.
+    op : DiscreteDerivative
+        Derivative operator that contains information about the size of the
+        stencil.
+    """
+    return arr[_nonperiodic_slices(scale_factor, op)]
+
+
+def _linear_interpolation_weights(shift):
+    """
+    Grid offsets and weights that yield the linearly interpolated heights at
+    a fixed displacement `shift` (in pixels, one entry per dimension) from
+    every grid point. The triangulation is that of `interpolate_linear`.
+
+    Offsets with zero weight are included: undefined data at any corner of
+    the interpolation element makes the interpolated height undefined.
+    """
+    base = np.floor(shift).astype(int)
+    if len(shift) == 1:
+        (i,), (fx,) = base, shift - base
+        return [((i,), 1 - fx), ((i + 1,), fx)]
+    (i, j), (fx, fy) = base, shift - base
+    if fx + fy > 1:
+        return [((i + 1, j + 1), fx + fy - 1), ((i, j + 1), 1 - fx), ((i + 1, j), 1 - fy)]
+    return [((i, j), 1 - fx - fy), ((i + 1, j), fx), ((i, j + 1), fy)]
+
+
+def _periodic_ranges(start, stop, nb_grid_pts):
+    """
+    Split the indices `start` to `stop`, wrapped periodically into the grid,
+    into contiguous pieces. Yields slices into the range and into the grid.
+    """
+    position = start
+    while position < stop:
+        i = position % nb_grid_pts
+        length = min(stop - position, nb_grid_pts - i)
+        yield slice(position - start, position - start + length), slice(i, i + length)
+        position += length
+
+
+def _apply_stencil(heights, terms, region, nb_block_pts=2 ** 17):
+    """
+    Weighted sum of periodically shifted copies of the heights.
+
+    The sum is computed block by block (along the first dimension), so that
+    the result is the only array of the size of the heights that is allocated.
+
+    Parameters
+    ----------
+    heights : np.ndarray
+        Heights on the full grid.
+    terms : dict
+        Weight of the height at each grid offset (a tuple of int).
+    region : tuple of slice
+        Grid points at which the sum is evaluated.
+    nb_block_pts : int, optional
+        Approximate number of grid points in a block. (Default: 2**17)
+
+    Returns
+    -------
+    result : np.ndarray
+        Array of the shape of `region`.
+    """
+    ranges = [range(n)[r] for n, r in zip(heights.shape, region)]
+    result = np.zeros([len(r) for r in ranges])
+    if result.size == 0:
+        return result
+    nb_rows = max(1, nb_block_pts // int(np.prod(result.shape[1:])))
+    scratch = np.empty((min(nb_rows, len(result)),) + result.shape[1:])
+    for row in range(0, len(result), nb_rows):
+        block = result[row:row + nb_rows]
+        # Grid indices of the points in this block
+        bounds = [(ranges[0].start + row, ranges[0].start + row + len(block))]
+        bounds += [(r.start, r.stop) for r in ranges[1:]]
+        for offset, weight in terms.items():
+            pieces = [list(_periodic_ranges(start + o, stop + o, n))
+                      for (start, stop), o, n in zip(bounds, offset, heights.shape)]
+            for piece in itertools.product(*pieces):
+                target = tuple(t for t, _ in piece)
+                source = tuple(g for _, g in piece)
+                block[target] += np.multiply(weight, heights[source], out=scratch[target])
+    return result
 
 
 def derivative(
@@ -421,20 +507,15 @@ def derivative(
     if operator is None:
         operator = _get_default_derivative_operator(n, self.dim)
 
-    nb_grid_pts = np.array(self.nb_grid_pts)
     pixel_size = np.array(self.pixel_size)
 
-    if interpolation == "linear":
-        heights = None
-        linear = self.interpolate_linear()
-        positions = np.transpose(self.positions())
-        integer_positions = None
+    if interpolation in ("linear", "disable"):
+        # Undefined data points become NaN, which propagates to all derivatives that involve them
+        heights = np.ma.filled(self.heights(), np.nan)
+        # The sum is finite only if all heights are (and needs no temporary array)
+        with np.errstate(invalid="ignore", over="ignore"):
+            all_finite = np.isfinite(np.sum(heights))
     elif interpolation == "fourier":
-        heights = None
-        linear = None
-        positions = None
-        integer_positions = None
-
         # Return FFT object (this will only be initialized once and reused in subsequent calls)
         fft = self.make_fft()
 
@@ -452,14 +533,6 @@ def derivative(
 
         fourier_array = fourier_field.p
         fourier_copy = fourier_array.copy()
-    elif interpolation == "disable":
-        heights = self.heights()
-        linear = None
-        positions = None
-        if self.dim == 1:
-            integer_positions = np.arange(nb_grid_pts[0])
-        else:
-            integer_positions = np.mgrid[: nb_grid_pts[0], : nb_grid_pts[1]]
     else:
         raise ValueError(
             "`interpolation` argument must be either 'linear', 'fourier' or 'disable'."
@@ -543,51 +616,23 @@ def derivative(
                 fourier_array[...] = fourier_copy * op.fourier((fft.fftfreq.T * s).T)
                 fft.ifft(fourier_field, real_field)
                 _der = np.squeeze(real_field.p * fft.normalisation)
-            elif interpolation == "linear":
-                # We use linear interpolator
-                lbounds = np.array(op.lbounds)
-                stencil = np.array(op.stencil)
-                _der = np.zeros(nb_grid_pts)
-                for stencil_coordinate, stencil_value in np.ndenumerate(stencil):
-                    if stencil_value:
-                        stencil_positions = (
-                            positions
-                            + (lbounds + stencil_coordinate) * scaled_pixel_size
-                        )
-                        # We enforce periodicity here but will trim the (erroneous)
-                        # boundary region below
-                        if self.dim == 1:
-                            _der += stencil_value * linear(
-                                stencil_positions, periodic=True
-                            )
-                        else:
-                            _der += stencil_value * linear(
-                                *stencil_positions.T, periodic=True
-                            )
+                if not is_periodic:
+                    _der = trim_nonperiodic(_der, s, op)
             else:
-                # Interpolation disabled
-                lbounds = np.array(op.lbounds)
-                stencil = np.array(op.stencil)
-                _der = np.zeros(nb_grid_pts)
-                s = s.astype(int)
-                for stencil_coordinate, stencil_value in np.ndenumerate(stencil):
+                # The displacement of a stencil point is the same at every grid point, and so are the weights
+                # of the linear interpolation. The derivative is hence a weighted sum of shifted heights.
+                terms = {}
+                for stencil_coordinate, stencil_value in np.ndenumerate(op.stencil):
                     if stencil_value:
-                        stencil_positions = (
-                            (integer_positions.T + (lbounds + stencil_coordinate) * s)
-                            % nb_grid_pts
-                        ).T
-                        # We enforce periodicity here but will trim the (erroneous)
-                        # boundary region below
-                        if self.dim == 1:
-                            _der += stencil_value * heights[stencil_positions]
-                        else:
-                            _der += (
-                                stencil_value
-                                * heights[stencil_positions[0], stencil_positions[1]]
-                            )
-
-            if not is_periodic:
-                _der = trim_nonperiodic(_der, s, op)
+                        shift = (op.lbounds + stencil_coordinate) * s
+                        for offset, weight in _linear_interpolation_weights(shift):
+                            # Points of zero weight only matter for spreading undefined data
+                            if weight != 0 or (interpolation == "linear" and not all_finite):
+                                terms[offset] = terms.get(offset, 0) + stencil_value * weight
+                # Heights are wrapped periodically; for nonperiodic data, only
+                # points that need no wrapping are computed
+                region = (slice(None),) * self.dim if is_periodic else _nonperiodic_slices(s, op)
+                _der = _apply_stencil(heights, terms, region)
 
             # We need to divide by the grid spacing to make this a
             # derivative. The grid spacing is that of the direction the
@@ -601,8 +646,8 @@ def derivative(
             _der /= scaled_pixel_size[direction] ** n
 
             # Mask array if it has NaNs
-            if np.sum(~np.isfinite(_der)) > 0:
-                _der = np.ma.masked_invalid(_der)
+            if not np.isfinite(_der).all():
+                _der = np.ma.masked_invalid(_der, copy=False)
 
             if scale_factor_is_array:
                 der += [_der]
