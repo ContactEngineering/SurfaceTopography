@@ -33,6 +33,7 @@ import pickle
 
 import numpy as np
 import pytest
+from NuMPI import MPI
 
 from SurfaceTopography import (NonuniformLineScan, Topography, UniformLineScan,
                                read_topography)
@@ -197,6 +198,11 @@ def test_line_scans():
     t = NonuniformLineScan(np.arange(10.0), np.arange(10.0) ** 2, unit="um").detrend("center").to_unit("nm")
     assert [step["name"] for step in t.processing_steps] == ["offset removal", "other"]
     assert t.squeeze().processing_steps == t.processing_steps
+
+
+@pytest.mark.skipif(MPI.COMM_WORLD.Get_size() > 1, reason="nonuniform line scans cannot be written in parallel")
+def test_nonuniform_line_scan_netcdf_round_trip():
+    t = NonuniformLineScan(np.arange(10.0), np.arange(10.0) ** 2, unit="um").detrend("center").to_unit("nm")
     stream = io.BytesIO()
     t.to_netcdf(stream)
     stream.seek(0)
