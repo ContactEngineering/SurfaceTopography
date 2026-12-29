@@ -309,6 +309,44 @@ def test_reproducible(tmp_path, monkeypatch):
     assert (tmp_path / "a.ozx").read_bytes() == (tmp_path / "b.ozx").read_bytes()
 
 
+def test_nested_lists(write):
+    data = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+    _, root = write(data, tile_size=4)
+    np.testing.assert_allclose(_heights(root["0"]), np.array(data).T, atol=1e-6)
+
+
+@pytest.mark.parametrize("downsample", ["mean", "nearest"])
+def test_odd_shard_width(write, monkeypatch, downsample):
+    """With an odd shard width, the data is written in slabs of two whole
+    shards: every shard is written once and the 2 x 2 blocks stay whole"""
+    from SurfaceTopography.IO import ZarrPyramid
+
+    slabs = []
+    write_full_resolution = ZarrPyramid._write_full_resolution
+
+    class Spy:
+        def __init__(self, array):
+            self.array = array
+
+        def __setitem__(self, index, value):
+            slabs.append(index)
+            self.array[index] = value
+
+    def spy(array, *args, **kwargs):
+        return write_full_resolution(Spy(array), *args, **kwargs)
+
+    monkeypatch.setattr(ZarrPyramid, "_write_full_resolution", spy)
+    rng = np.random.default_rng(3)
+    data = rng.standard_normal((20, 31))
+    _, root = write(data, tile_size=7, shard_tiles=1, downsample=downsample)
+    # Shards are 7 wide along y
+    assert [(s.start, s.stop) for s in slabs] == [(0, 14), (14, 28), (28, 31)]
+    nb_levels = len(root.attrs["ome"]["multiscales"][0]["datasets"])
+    _, levels = _reference_levels(data, nb_levels, downsample)
+    for level, expected in enumerate(levels):
+        np.testing.assert_array_equal(root[str(level)][...], expected)
+
+
 def test_errors(write):
     with pytest.raises(ValueError, match="downsampling"):
         write(np.zeros((4, 4)), downsample="median")
@@ -316,6 +354,11 @@ def test_errors(write):
         write(np.full((4, 4), np.nan))
     with pytest.raises(ValueError, match="two-dimensional"):
         write(np.zeros(4))
+    # Empty along either axis
+    with pytest.raises(ValueError, match="no defined points"):
+        write(np.zeros((0, 4)))
+    with pytest.raises(ValueError, match="no defined points"):
+        write(np.zeros((4, 0)))
     with pytest.raises(ValueError, match="positive"):
         write(np.zeros((4, 4)), tile_size=0)
 
