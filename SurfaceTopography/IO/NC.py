@@ -77,27 +77,20 @@ def _file_name_or_stream(fobj):
 
 def _read_variable(var, subdomain_locations=None, nb_subdomain_grid_pts=None):
     """
-    Read a variable (or a window of it) as scipy's `netcdf_file` does with
-    `maskandscale`: values equal to the attribute `_FillValue` (or
-    `missing_value`) are masked, and `scale_factor` and `add_offset` are
-    applied. Returns a masked array only if a value is masked.
+    Read a variable (or a window of it). Missing values (those equal to the
+    attribute `_FillValue` or `missing_value`, or outside the valid range)
+    are masked, and `scale_factor` and `add_offset` are applied. Returns a
+    masked array only if a value is masked.
     """
-    data = var.read(subdomain_locations, nb_subdomain_grid_pts)
-    fill_value = var.fill_value
-    mask = None
-    if fill_value is not None and np.ndim(fill_value) == 0:
-        try:
-            mask = np.isnan(data) if np.isnan(fill_value) else data == fill_value
-        except TypeError:
-            mask = None
-        if mask is not None and not mask.any():
-            mask = None
+    data = var.read(subdomain_locations, nb_subdomain_grid_pts, masked=True)
+    mask = np.ma.getmask(data)
+    data = np.ma.getdata(data)
     scale_factor = var.attributes.get("scale_factor")
     add_offset = var.attributes.get("add_offset")
     if scale_factor is not None or add_offset is not None:
         data = data * (1.0 if scale_factor is None else scale_factor) \
             + (0.0 if add_offset is None else add_offset)
-    if mask is not None:
+    if mask is not np.ma.nomask:
         data = np.ma.masked_array(data, mask=mask)
     return data
 
