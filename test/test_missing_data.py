@@ -29,7 +29,6 @@ import numpy as np
 import pytest
 from NuMPI.Testing.Fixtures import serial_only
 
-from SurfaceTopography.Exceptions import UndefinedDataError
 from SurfaceTopography.IO import open_topography, read_topography
 
 pytestmark = serial_only
@@ -165,13 +164,6 @@ def test_exception(
         assert np.all(np.isfinite(A.compressed()))
         assert np.all(A.compressed() >= 0)
 
-    # The power spectra interpolate undefined points by default, or estimate
-    # the spectrum from pairs of defined points
-    for undefined_data in ['interpolate', 'correlate']:
-        for q, C in [topo.power_spectrum_from_profile(undefined_data=undefined_data),
-                     topo.power_spectrum_from_area(undefined_data=undefined_data)]:
-            assert np.all(np.isfinite(C.compressed()))
-    with pytest.raises(UndefinedDataError):
-        topo.power_spectrum_from_profile(undefined_data='raise')
-    with pytest.raises(UndefinedDataError):
-        topo.power_spectrum_from_area(undefined_data='raise')
+    # The power spectra are estimated from pairs of defined points
+    for q, C in [topo.power_spectrum_from_profile(), topo.power_spectrum_from_area()]:
+        assert np.all(np.isfinite(C.compressed()))

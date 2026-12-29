@@ -175,29 +175,9 @@ def _power_spectrum_with_undefined_data(self, window, direction):
     return power
 
 
-def _treat_undefined_data(self, undefined_data):
-    """
-    Apply the treatment of undefined data points that the power spectrum was
-    asked for: return a topography without undefined data for 'interpolate',
-    the topography itself for 'correlate' and raise for 'raise'.
-    """
-    if undefined_data not in ('interpolate', 'correlate', 'raise'):
-        raise ValueError(f"Unknown treatment of undefined data '{undefined_data}'.")
-    if not self.has_undefined_data:
-        return self
-    if undefined_data == 'raise':
-        raise UndefinedDataError('This topography has undefined data (missing data points). Pass '
-                                 "`undefined_data='interpolate'` or `undefined_data='correlate'` to compute its "
-                                 'power spectrum.')
-    if undefined_data == 'interpolate':
-        return self.interpolate_undefined_data()
-    return self
-
-
 @doi('10.1088/2051-672X/aa51f8')
 def power_spectrum_from_profile(self, window=None, reliable=True, resampling_method='bin-average',
-                                collocation='log', nb_points=None, nb_points_per_decade=10,
-                                undefined_data='interpolate'):
+                                collocation='log', nb_points=None, nb_points_per_decade=10):
     r"""
     Compute the one-dimensional power spectral density (PSD) of a line scan,
     or the average of the 1D PSDs of all profiles (along :math:`x`) of a
@@ -246,15 +226,6 @@ def power_spectrum_from_profile(self, window=None, reliable=True, resampling_met
     nb_points_per_decade : int, optional
         Number of points per decade for log-spaced collocation points.
         (Default: 10)
-    undefined_data : {'interpolate', 'correlate', 'raise'}, optional
-        Treatment of undefined (missing) data points. 'interpolate' fills
-        them with a harmonic function (see `interpolate_undefined_data`)
-        and computes the PSD of the result. The PSD then is too small at
-        large wavevectors, by about the fraction of undefined points.
-        'correlate' estimates the PSD from the pairs of defined points, see
-        the notes. This is unbiased, but noisy (and possibly negative)
-        where the PSD is small compared to its largest values. 'raise'
-        raises `UndefinedDataError`. (Default: 'interpolate')
 
     Returns
     -------
@@ -266,10 +237,11 @@ def power_spectrum_from_profile(self, window=None, reliable=True, resampling_met
 
     Notes
     -----
-    With `undefined_data='correlate'`, the square of the Fourier transform
-    is replaced by the transform of the correlation of the windowed
-    heights, in which every distance is rescaled by the weight of the pairs
-    of points that undefined data removed,
+    For topographies with undefined (missing) data points, the PSD is
+    estimated from the pairs of defined points: the square of the Fourier
+    transform is replaced by the transform of the correlation of the
+    windowed heights, in which every distance is rescaled by the weight of
+    the pairs of points that undefined data removed,
 
     .. math::
 
@@ -280,7 +252,12 @@ def power_spectrum_from_profile(self, window=None, reliable=True, resampling_met
     with the window :math:`w`, :math:`W = w` at defined and :math:`W = 0`
     at undefined points and :math:`g = Wh`. For topography maps, the sums
     run over the pairs of all profiles. This is the PSD above if no point
-    is undefined.
+    is undefined. The estimate is unbiased, but it scatters, and can be
+    negative, where the PSD is small compared to its largest values. The
+    PSD of interpolated data, e.g.
+    `topography.interpolate_undefined_data().power_spectrum_from_profile()`,
+    does not scatter, but is too small at large wavevectors, by about the
+    fraction of undefined points.
 
     References
     ----------
@@ -289,7 +266,6 @@ def power_spectrum_from_profile(self, window=None, reliable=True, resampling_met
 
     E. Parzen, Sankhya A 25, 383-392 (1963)
     """
-    self = _treat_undefined_data(self, undefined_data)
     check_profile_decomposition(self)
 
     try:
@@ -356,8 +332,7 @@ def power_spectrum_from_profile(self, window=None, reliable=True, resampling_met
 
 @doi('10.1088/2051-672X/aa51f8')
 def power_spectrum_from_area(self, window=None, reliable=True, collocation='log', nb_points=None,
-                             nb_points_per_decade=10, return_map=False, resampling_method='bin-average',
-                             undefined_data='interpolate'):
+                             nb_points_per_decade=10, return_map=False, resampling_method='bin-average'):
     r"""
     Compute the two-dimensional power spectral density (PSD) of a
     topography map from its 2D FFT and average it radially.
@@ -406,15 +381,6 @@ def power_spectrum_from_area(self, window=None, reliable=True, collocation='log'
         Return full 2D power spectrum map. (Default: False)
     resampling_method : {'bin-average'}, optional
         'bin-average' for averaging within bins. (Default: 'bin-average')
-    undefined_data : {'interpolate', 'correlate', 'raise'}, optional
-        Treatment of undefined (missing) data points. 'interpolate' fills
-        them with a harmonic function (see `interpolate_undefined_data`)
-        and computes the PSD of the result. The PSD then is too small at
-        large wavevectors, by about the fraction of undefined points.
-        'correlate' estimates the PSD from the pairs of defined points, see
-        the notes. This is unbiased, but noisy (and possibly negative)
-        where the PSD is small compared to its largest values. 'raise'
-        raises `UndefinedDataError`. (Default: 'interpolate')
 
     Returns
     -------
@@ -429,11 +395,12 @@ def power_spectrum_from_area(self, window=None, reliable=True, collocation='log'
 
     Notes
     -----
-    With `undefined_data='correlate'`, the square of the Fourier transform
-    is replaced by the transform of the two-dimensional correlation of the
-    windowed heights, in which every distance vector is rescaled by the
-    weight of the pairs of points that undefined data removed; see
-    `power_spectrum_from_profile`.
+    For topographies with undefined (missing) data points, the PSD is
+    estimated from the pairs of defined points: the square of the Fourier
+    transform is replaced by the transform of the two-dimensional
+    correlation of the windowed heights, in which every distance vector is
+    rescaled by the weight of the pairs of points that undefined data
+    removed; see `power_spectrum_from_profile`.
 
     References
     ----------
@@ -442,8 +409,6 @@ def power_spectrum_from_area(self, window=None, reliable=True, collocation='log'
 
     E. Parzen, Sankhya A 25, 383-392 (1963)
     """
-    self = _treat_undefined_data(self, undefined_data)
-
     nx, ny = self.nb_grid_pts
     sx, sy = self.physical_sizes
 

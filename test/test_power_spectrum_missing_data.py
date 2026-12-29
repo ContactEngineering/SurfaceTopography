@@ -93,7 +93,7 @@ def test_correlation_estimate_is_exact_for_periodic_rows_that_are_undefined():
     mask = np.zeros_like(heights, dtype=bool)
     mask[:, [3, 4, 11]] = True
     t = Topography(np.ma.masked_array(heights, mask=mask), (2.0, 1.5), periodic=True)
-    q, C = t.power_spectrum_from_profile(undefined_data='correlate', resampling_method=None)
+    q, C = t.power_spectrum_from_profile(resampling_method=None)
     defined = Topography(heights[:, ~mask[0]], (2.0, 1.5 * 13 / 16), periodic=True)
     q_expected, C_expected = defined.power_spectrum_from_profile(resampling_method=None)
     np.testing.assert_allclose(q, q_expected)
@@ -110,7 +110,7 @@ def test_correlation_estimate_is_unbiased():
     for seed in range(200):
         t = Topography(np.ma.masked_array(heights, mask=_random_mask(heights.shape, 0.2, seed)), (2.0, 1.5),
                        periodic=True)
-        estimates += [t.power_spectrum_from_profile(undefined_data='correlate', resampling_method=None)[1]]
+        estimates += [t.power_spectrum_from_profile(resampling_method=None)[1]]
     estimates = np.array(estimates)
     error_of_mean = estimates.std(axis=0) / np.sqrt(len(estimates))
     assert np.all(np.abs(estimates.mean(axis=0) - C_complete) < 5 * error_of_mean)
@@ -119,8 +119,7 @@ def test_correlation_estimate_is_unbiased():
 
 
 @pytest.mark.parametrize("periodic", [True, False])
-@pytest.mark.parametrize("undefined_data,tol", [('interpolate', 0.1), ('correlate', 0.3)])
-def test_power_spectrum_with_few_undefined_points(periodic, undefined_data, tol):
+def test_power_spectrum_with_few_undefined_points(periodic):
     heights = _rough_map((128, 96), periodic, hurst=0.5)
     complete = Topography(heights, (2.0, 1.5), periodic=periodic)
     mask = _random_mask(heights.shape, 0.02)
@@ -129,25 +128,24 @@ def test_power_spectrum_with_few_undefined_points(periodic, undefined_data, tol)
     t = Topography(np.ma.masked_array(heights, mask=mask), (2.0, 1.5), periodic=periodic)
     for name in ['power_spectrum_from_profile', 'power_spectrum_from_area']:
         q_expected, C_expected = getattr(complete, name)(nb_points_per_decade=3)
-        q, C = getattr(t, name)(nb_points_per_decade=3, undefined_data=undefined_data)
+        q, C = getattr(t, name)(nb_points_per_decade=3)
         np.testing.assert_allclose(q, q_expected)
-        np.testing.assert_allclose(C, C_expected, rtol=tol)
+        np.testing.assert_allclose(C, C_expected, rtol=0.3)
 
 
-def test_interpolation_is_the_default_and_equals_the_explicit_pipeline():
-    heights = _rough_map((64, 48), False)
-    t = Topography(np.ma.masked_array(heights, mask=_random_mask(heights.shape, 0.05)), (2.0, 1.5))
-    for name in ['power_spectrum_from_profile', 'power_spectrum_from_area']:
-        q, C = getattr(t, name)()
-        q_expected, C_expected = getattr(t.interpolate_undefined_data(), name)()
-        np.testing.assert_array_equal(q, q_expected)
-        np.testing.assert_array_equal(C, C_expected)
+def test_line_scan_with_undefined_points():
+    heights = np.sin(2 * np.pi * np.arange(128) / 16)
+    t = UniformLineScan(np.ma.masked_array(heights, mask=np.arange(128) % 17 == 3), 128.0, periodic=True)
+    q, C = t.power_spectrum_from_profile(resampling_method=None)
+    # The peak of the sine is recovered
+    assert np.argmax(C) == 8
+    np.testing.assert_allclose(C[8], 128 / 4, rtol=0.05)
 
 
 def test_power_spectrum_map_with_undefined_data():
     heights = _rough_map((32, 24), True)
     t = Topography(np.ma.masked_array(heights, mask=_random_mask(heights.shape, 0.05)), (2.0, 1.5), periodic=True)
-    q, C, C_map = t.power_spectrum_from_area(undefined_data='correlate', return_map=True)
+    q, C, C_map = t.power_spectrum_from_area(return_map=True)
     assert C_map.shape == (32, 24)
     # The map has the symmetry of the transform of real data
     np.testing.assert_allclose(C_map[1:, 1:], C_map[:0:-1, :0:-1], atol=1e-12 * C_map.max())
@@ -155,21 +153,8 @@ def test_power_spectrum_map_with_undefined_data():
     np.testing.assert_allclose(C_map.sum() / (2.0 * 1.5), np.mean(t.heights().compressed() ** 2), rtol=1e-10)
 
 
-def test_treatment_of_undefined_data_is_checked():
-    heights = _rough_map((16, 16), True)
-    t = Topography(np.ma.masked_array(heights, mask=_random_mask(heights.shape, 0.1)), (2.0, 1.5), periodic=True)
-    for name in ['power_spectrum_from_profile', 'power_spectrum_from_area']:
-        with pytest.raises(UndefinedDataError):
-            getattr(t, name)(undefined_data='raise')
-        with pytest.raises(ValueError):
-            getattr(t, name)(undefined_data='ignore')
-        # ... also if there is no undefined data
-        with pytest.raises(ValueError):
-            getattr(Topography(heights, (2.0, 1.5)), name)(undefined_data='ignore')
-
-
 def test_topography_without_defined_data():
     heights = np.ma.masked_array(np.zeros((8, 8)), mask=np.ones((8, 8), dtype=bool))
     t = Topography(heights, (1.0, 1.0), periodic=True)
     with pytest.raises(UndefinedDataError):
-        t.power_spectrum_from_area(undefined_data='correlate')
+        t.power_spectrum_from_area()

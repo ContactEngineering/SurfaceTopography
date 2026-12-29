@@ -47,9 +47,8 @@ $C^\text{1D}(q) \propto q^{-1-2H}$. The conventions follow
 Jacobs, Junge & Pastewka (2017).
 
 Topographies with undefined (missing) data are supported by the
-[power spectral densities](#psd-of-data-with-undefined-points), which
-interpolate the missing points or estimate the spectrum from the defined
-ones, and by the [autocorrelation functions](#data-with-undefined-points)
+[power spectral densities](#psd-of-data-with-undefined-points), which are
+estimated from the pairs of defined points, and by the [autocorrelation functions](#data-with-undefined-points)
 and the quantities derived from them, which average over the defined points.
 The [moments of the PSD](#moments-of-the-psd) raise `UndefinedDataError`; see
 [topographies](topographies.md) for how to fill in missing points.
@@ -241,27 +240,12 @@ contribute to the PSD of nonperiodic maps.
 
 ### PSD of data with undefined points
 
-```python
-q, C = topography.power_spectrum_from_profile(undefined_data='interpolate')
-q, C = topography.power_spectrum_from_area(undefined_data='interpolate')
-```
-
 A Fourier transform needs a height at every grid point. For uniform
-topographies with undefined (masked) points, `undefined_data` selects how the
-PSD is obtained:
+topographies with undefined (masked) points, `power_spectrum_from_profile` and
+`power_spectrum_from_area` estimate the PSD from the pairs of defined points
+instead.
 
-| `undefined_data` | Method | Properties |
-|-|-|-|
-| `'interpolate'` (default) | The undefined points are filled with a harmonic function, as by `interpolate_undefined_data` ([pipelines](pipelines.md)), and the PSD of the result is computed as above | No scatter is added, and the PSD is positive. The interpolated heights are smoother than the topography, so the PSD is too small at large $q$, by about the fraction of undefined points |
-| `'correlate'` | The PSD is estimated from the pairs of defined points (below) | Unbiased: the average over many measurements of the same surface with different undefined points is the PSD of the complete data. A single estimate scatters, and can be negative, where the PSD is small compared to its largest values |
-| `'raise'` | `UndefinedDataError` is raised | |
-
-*Interpolation.* The undefined heights solve the discrete Laplace equation
-with the defined heights as boundary values, i.e. every undefined height is
-the mean of its nearest neighbors. This is a sparse linear system with one
-unknown per undefined point.
-
-*Estimate from pairs of defined points.* The squared magnitude of the discrete
+The squared magnitude of the discrete
 Fourier transform of the windowed heights $g = wh$ is the transform of their
 correlation,
 
@@ -311,17 +295,22 @@ The estimate has these properties:
   falls steeply with $q$ (large Hurst exponent), this exceeds the PSD at large
   $q$; values there scatter around the true PSD and can be negative.
 
-For a nonperiodic map of 512 × 512 points with 5 % of the points undefined at random, the
-ratio of the radially averaged PSD to that of the complete data in the last
-three bins (four bins per decade) is
+*Alternative: interpolation.* The undefined points can instead be filled
+before the PSD is computed, e.g. with a harmonic function
+(`interpolate_undefined_data`, see [pipelines](pipelines.md)). This adds no
+scatter and gives a positive PSD, but the interpolated heights are smoother
+than the topography, so the PSD is too small at large $q$, by about the
+fraction of undefined points. For a nonperiodic map of 512 × 512 points with
+5 % of the points undefined at random, the ratio of the radially averaged PSD
+to that of the complete data in the last three bins (four bins per decade) is
 
 | | $H = 0.8$ | $H = 0.3$ |
 |-|-|-|
-| `'interpolate'` | 0.97, 0.95, 0.95 | 0.98, 0.95, 0.94 |
-| `'correlate'` | 0.96, 0.58, −0.84 | 1.00, 1.01, 0.97 |
+| estimate from pairs of defined points | 0.96, 0.58, −0.84 | 1.00, 1.01, 0.97 |
+| PSD of harmonically interpolated data | 0.97, 0.95, 0.95 | 0.98, 0.95, 0.94 |
 
-and within 3 % of one in all other bins, except for one bin at 6 % for
-`'correlate'` and $H = 0.8$.
+and within 3 % of one in all other bins, except for one bin at 6 % for the
+estimate from pairs and $H = 0.8$.
 
 ```python
 heights = topo.heights().copy()
@@ -329,8 +318,8 @@ mask = np.random.default_rng(0).random(heights.shape) < 0.05
 with_gaps = Topography(np.ma.masked_array(heights, mask=mask), topo.physical_sizes,
                        periodic=True, unit='mm')
 
-q, C = with_gaps.power_spectrum_from_area()                           # interpolates
-q, C = with_gaps.power_spectrum_from_area(undefined_data='correlate')
+q, C = with_gaps.power_spectrum_from_area()                                # pairs of defined points
+q, C = with_gaps.interpolate_undefined_data().power_spectrum_from_area()   # interpolation
 ```
 
 ## Height-difference autocorrelation
@@ -786,7 +775,7 @@ print(topo.elastic_energy(contact_modulus=1e3))        # with E* in MPa: N/mm
   (PSD conventions; `power_spectrum_from_profile`, `power_spectrum_from_area`)
 - E. Parzen, *On spectral analysis with missing observations and amplitude
   modulation*, Sankhyā A 25, 383–392 (1963)
-  (PSD estimate from pairs of defined points, `undefined_data='correlate'`)
+  (PSD estimate from pairs of defined points)
 - A. Wang, M. H. Müser, *On the usefulness of the height-difference-autocorrelation
   function for contact mechanics*, Tribol. Int. 123, 224–233 (2018),
   [doi:10.1016/j.triboint.2018.02.002](https://doi.org/10.1016/j.triboint.2018.02.002)
