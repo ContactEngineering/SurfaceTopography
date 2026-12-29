@@ -50,8 +50,7 @@ dependencies = [
     "h5py",
     "igor2",
     "matplotlib>=1.0.0",
-    # FIXME before merge: the NuMPI release that has NuMPI.IO.NetCDF3
-    "NuMPI @ git+https://github.com/muSpectre/NuMPI@main",
+    "NuMPI>=0.20.0",
     "numpyencoder",
     "openpyxl",
     "Pillow",
@@ -70,8 +69,7 @@ dependencies = [
 # MPI-parallel (domain-decomposed) topographies; mpi4py and muGrid must be
 # compiled against the same MPI library
 mpi = [
-    # FIXME before merge: the NuMPI release that has NuMPI.IO.NetCDF3
-    "NuMPI[mpi,fft] @ git+https://github.com/muSpectre/NuMPI@main",
+    "NuMPI[mpi,fft]>=0.20.0",
     "muGrid>=1.6.0"
 ]
 # Zoomable pyramids in a single file (zipped OME-Zarr)
