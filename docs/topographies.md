@@ -67,6 +67,7 @@ print(n.physical_sizes, n.x_range)  # (3.0,) (0.0, 3.0)
 | `info` | metadata dictionary |
 | `pipeline()` | list of objects from the data source to this object |
 | `squeeze()` | evaluate the pipeline into a data-owning object |
+| `processing_steps` | [steps this package applied](#processing-steps-of-this-package) to the heights |
 | `communicator` | MPI communicator |
 
 Uniform topographies additionally have `pixel_size`, `area_per_pt`,
@@ -265,6 +266,60 @@ JSON-serializable. The module also contains `step`, `processing` and
 | Zygo MetroPro | tilt bias removal, discontinuity and pre-connect filters |
 
 Other readers report no processing information.
+
+### Processing steps of this package
+
+`info["processing"]` reports what the file says was done to the data before it
+was stored. What *this package* did to the heights since then is listed by the
+property `processing_steps`:
+
+```python
+t = read_topography("map.nc").fill_undefined_data(0.0).detrend("curvature")
+t.processing_steps
+# [{'name': 'interpolation', 'applied_by': 'software', 'software': 'SurfaceTopography',
+#   'parameters': {'method': 'constant', 'fill_value': 0.0}},
+#  {'name': 'polynomial levelling', 'applied_by': 'software', 'software': 'SurfaceTopography',
+#   'parameters': {'detrend_mode': 'curvature', 'order': 2, 'coefficients': [...]}}]
+```
+
+- The entries have the shape of those of `info["processing"]["steps"]`, with
+  names from the same vocabulary, so both lists can be shown as one history.
+- The list is computed from the [pipeline](#pipelines) on access: every
+  pipeline step contributes one entry with its current parameters (detrending
+  reports its mode and the fitted coefficients). Steps without a name in the
+  vocabulary are `"other"`, with the operation in `parameters`.
+- `squeeze()` stores the list with the heights it returns, and `to_netcdf`
+  writes it to the file (attribute `processing_steps`), from where the reader
+  restores it. The list is therefore the same whether, where and how often a
+  pipeline was squeezed, and steps added later are appended. Pickling keeps
+  it, too.
+- Each entry also holds the call that repeats the step, in `call`: the name
+  of the pipeline function (`"function"`), its arguments (`"args"`,
+  `"kwargs"`) and `"replayable"`, which is `False` where an argument is not
+  plain data (a function, another topography, an array) and the entry
+  only describes it. Tuples are stored as lists. `topography.apply(call["function"], *call["args"],
+  **call["kwargs"])` then applies the step to another topography. Detrending
+  reports its mode, so repeating it fits again; the fitted `coefficients` in
+  `parameters` are those of the original data. (Coefficients that were
+  passed to `detrend` are part of the call.) Steps whose parameters can be
+  changed afterwards, such as the detrend mode, report the current ones. A step constructed from its
+  class directly, not through the pipeline function, has no `call`.
+- A function that returns a topography with heights of its own, such as
+  `interpolate_fourier`, continues the list of the topography it was called
+  on and adds an entry for itself.
+- A topography constructed from an array starts with an empty list. One
+  read from a file of another format starts with what the reader did to
+  the stored values: most readers apply the height calibration of the file
+  with `scale`, which is then the first entry. Reading the file again
+  applies it again, so to repeat on a freshly read map only what was done
+  after reading, note the length of the list right after reading and take
+  the entries from there on:
+
+  ```python
+  t = read_topography("map.di")
+  nb_reader_steps = len(t.processing_steps)
+  steps = t.detrend("curvature").processing_steps[nb_reader_steps:]
+  ```
 
 ## Analysis and pipeline functions
 

@@ -96,6 +96,19 @@ def pipeline_function(parent):
                 self._args = args
                 self._kwargs = kwargs
 
+            def _processing_step_parameters(self):
+                return {"operation": func.__name__, "args": list(self._args), "kwargs": self._kwargs}
+
+            def _processing_step_call(self):
+                # The function is evaluated with the arguments as they are
+                # now, so the call reports these, not those of the time of
+                # the call (`unit` and `info` are not kept and come from it)
+                call = super()._processing_step_call()
+                if call is None:
+                    return None
+                name, _, kwargs = call
+                return name, self._args, {**kwargs, **self._kwargs}
+
             def __getstate__(self):
                 """ is called and the returned object is pickled as the contents for
                     the instance

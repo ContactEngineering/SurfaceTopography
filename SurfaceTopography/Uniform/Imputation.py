@@ -52,6 +52,11 @@ class InterpolateUndefinedDataHarmonic(DecoratedUniformTopography):
 
     name = 'interpolate_undefined_data_harmonic'
 
+    _processing_step_name = "interpolation"
+
+    def _processing_step_parameters(self):
+        return {"method": "harmonic"}
+
     def __init__(self, topography, info={}):
         super().__init__(topography, info=info)
 

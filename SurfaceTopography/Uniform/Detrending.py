@@ -344,6 +344,31 @@ class DetrendedUniformTopography(DecoratedUniformTopography):
         'mad-curvature': lambda self: self.parent_topography.mad_polyfit(2),
     }
 
+    @property
+    def _processing_step_name(self):
+        if len(self._coeffs) == 1:
+            return "offset removal"
+        if self._detrend_mode == "slope":
+            return "tilt removal"
+        if self.dim == 2 and len(self._coeffs) == 3:
+            return "plane fit"
+        return "polynomial levelling"
+
+    def _processing_step_call(self):
+        # The mode can be changed after the step was created. Coefficients
+        # that were passed in, not fitted, are part of the call.
+        kwargs = {"detrend_mode": self._detrend_mode}
+        if self.__dict__.get("_coeffs_given", False):
+            kwargs["coeffs"] = [float(c) for c in self._coeffs]
+        return "detrend", (), kwargs
+
+    def _processing_step_parameters(self):
+        return {
+            "detrend_mode": self._detrend_mode,
+            "order": {1: 0, 2: 1, 3: 1 if self.dim == 2 else 2, 6: 2}.get(len(self._coeffs)),
+            "coefficients": self._coeffs,
+        }
+
     def __init__(self, topography, detrend_mode='height', coeffs=None, info={}):
         """
         Note on periodicity: Detrended topographies are periodic if the
@@ -378,6 +403,7 @@ class DetrendedUniformTopography(DecoratedUniformTopography):
         super().__init__(topography, info=info)
         self._detrend_mode = detrend_mode
         self._coeffs = coeffs
+        self._coeffs_given = coeffs is not None
         if self._coeffs is None:
             self._detrend()
 
@@ -391,7 +417,7 @@ class DetrendedUniformTopography(DecoratedUniformTopography):
         """ is called and the returned object is pickled as the contents for
             the instance
         """
-        state = super().__getstate__(), self._detrend_mode, self._coeffs
+        state = super().__getstate__(), self._detrend_mode, self._coeffs, self._coeffs_given
         return state
 
     def __setstate__(self, state):
@@ -399,7 +425,10 @@ class DetrendedUniformTopography(DecoratedUniformTopography):
         Keyword Arguments:
         state -- result of __getstate__
         """
-        superstate, self._detrend_mode, self._coeffs = state
+        # (States pickled before version 1.33 do not say whether the
+        # coefficients were passed in)
+        superstate, self._detrend_mode, self._coeffs, *given = state
+        self._coeffs_given = given[0] if given else False
         super().__setstate__(superstate)
 
     @property
@@ -413,6 +442,7 @@ class DetrendedUniformTopography(DecoratedUniformTopography):
     @detrend_mode.setter
     def detrend_mode(self, detrend_mode):
         self._detrend_mode = detrend_mode
+        self._coeffs_given = False
         self._detrend()
 
     @property

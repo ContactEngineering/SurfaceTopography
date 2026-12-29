@@ -30,13 +30,14 @@ analysis and pipeline functions.
 """
 
 import abc
+import copy
 from functools import update_wrapper, wraps
 
 import numpy as np
 from NuMPI import MPI
 from NuMPI.Tools import Reduction
 
-from .Metadata import InfoModel
+from .Metadata import InfoModel, ProcessingStepModel
 from .Support import doi
 from .Support.Deprecation import deprecated as deprecation_warning
 
@@ -83,6 +84,9 @@ class AbstractTopography(object):
         # We use a pydantic model to have validation of the info parameters
         self._info = InfoModel(**info)
         self._communicator = communicator
+        # Processing steps applied to the heights that this object stores
+        # (see `processing_steps`)
+        self._processing_steps = []
 
     def _function_registry(self):
         """
@@ -108,14 +112,50 @@ class AbstractTopography(object):
         topography. `topography.apply('detrend', ...)` is equivalent to
         `topography.detrend(...)`.
         """
-        return self._function_registry()[name](self, *args, **kwargs)
+        return self._record_call(name, args, kwargs, self._function_registry()[name](self, *args, **kwargs))
+
+    def _record_call(self, name, args, kwargs, result):
+        """Note on a new pipeline step `result` the call that created it,
+        for `processing_steps`"""
+        # The record must not follow lists that the caller changes later
+        args = _copy_containers(tuple(args))
+        kwargs = _copy_containers({key: value for key, value in kwargs.items() if key != "dois"})
+        if isinstance(result, DecoratedTopography):
+            if result.parent_topography is self and "_pipeline_call" not in result.__dict__:
+                result._pipeline_call = name, args, kwargs
+        elif isinstance(result, AbstractTopography) and not result.__dict__.get("_processing_steps") \
+                and not self._has_in_pipeline(result):
+            # The function returned a topography with heights of its own
+            # (e.g. `interpolate_fourier`), which knows nothing of this one:
+            # it continues the list, like the result of `squeeze`
+            steps = self.processing_steps
+            step_name = _PROCESSING_STEP_NAMES.get(name, "other")
+            if step_name is not None:
+                steps = steps + [{
+                    "name": step_name,
+                    "applied_by": "software",
+                    "software": "SurfaceTopography",
+                    "parameters": {"operation": name},
+                    "call": _call_entry(name, args, kwargs),
+                }]
+            result._store_processing_steps(steps)
+        return result
+
+    def _has_in_pipeline(self, topography):
+        """Whether `topography` is this object or one of its parents"""
+        t = self
+        while t is not None:
+            if t is topography:
+                return True
+            t = t.__dict__.get("parent_topography")
+        return False
 
     def __getattr__(self, name):
         functions = self._function_registry()
         if name in functions:
 
             def func(*args, **kwargs):
-                return functions[name](self, *args, **kwargs)
+                return self._record_call(name, args, kwargs, functions[name](self, *args, **kwargs))
 
             update_wrapper(func, functions[name])
             return func
@@ -135,16 +175,56 @@ class AbstractTopography(object):
         Upon pickling, it is called and the returned object is pickled as the
         contents for the instance.
         """
-        return self._unit, self._info.model_dump(exclude_none=True)
+        return self._unit, self._info.model_dump(exclude_none=True), self._stored_processing_steps(), \
+            self.__dict__.get("_pipeline_call")
 
     def __setstate__(self, state):
         """
         Upon unpickling, it is called with the unpickled state.
         The argument `state` is the result of `__getstate__`.
         """
-        self._unit, info = state
+        # (States pickled before version 1.33 have no processing steps)
+        self._unit, info, *steps = state
         self._info = InfoModel(**info)
         self._communicator = MPI.COMM_WORLD
+        self._processing_steps = steps[0] if steps else []
+        if len(steps) > 1 and steps[1] is not None:
+            self._pipeline_call = steps[1]
+
+    def _stored_processing_steps(self):
+        return copy.deepcopy(self.__dict__.get("_processing_steps", []))
+
+    def _store_processing_steps(self, steps):
+        """
+        Record that the heights this object stores are the result of
+        `steps`. Used by `squeeze` and by readers of files that carry the
+        steps; returns this object.
+        """
+        self._processing_steps = [
+            ProcessingStepModel(**step).model_dump(exclude_none=True) for step in steps
+        ]
+        return self
+
+    @property
+    def processing_steps(self) -> list:
+        """
+        The processing steps that this package applied to the heights since
+        they were read from a file or passed in, in the order they were
+        applied. Each step is a dictionary with the entries of
+        :class:`SurfaceTopography.Metadata.ProcessingStepModel`: `name` (from
+        the vocabulary in `SurfaceTopography.IO.processing`), `applied_by`
+        (`"software"`), `software` (`"SurfaceTopography"`) and `parameters`.
+
+        The list is computed from the pipeline: it holds the steps stored
+        with the heights, followed by one entry for every pipeline step up
+        to this object. `squeeze()` stores the list with the new heights,
+        and `to_netcdf` writes it to the file, so that it is the same
+        whether or not, and wherever, a pipeline was squeezed.
+
+        What the instrument or its software did before, as far as the file
+        says, is in `info["processing"]` and is not repeated here.
+        """
+        return self._stored_processing_steps()
 
     @property
     @abc.abstractmethod
@@ -197,6 +277,79 @@ class AbstractTopography(object):
         return [self]
 
 
+def _plain(value):
+    """`value` as plain Python data that JSON can store: arrays become
+    lists, numpy scalars numbers, and anything else its name or `repr`"""
+    if isinstance(value, dict):
+        return {str(key): _plain(entry) for key, entry in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(entry) for entry in value]
+    if isinstance(value, np.ndarray):
+        if value.size > 64:
+            # Not a parameter to spell out
+            return f"array of shape {value.shape}"
+        return _plain(value.tolist())
+    if isinstance(value, np.generic):
+        return _plain(value.item())
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        # JSON has no infinity or NaN
+        return value if np.isfinite(value) else repr(value)
+    if isinstance(value, AbstractTopography):
+        # (The default `repr` has the address of the object)
+        return f"<{type(value).__name__}>"
+    if callable(value):
+        return getattr(value, "__name__", repr(value))
+    return repr(value)
+
+
+#: Names in `processing_steps` of registered functions that return a
+#: topography with heights of its own; `None` if the function does not
+#: change the heights. Functions that are not listed are "other".
+_PROCESSING_STEP_NAMES = {
+    "interpolate_fourier": "interpolation",
+    "domain_decompose": None,
+}
+
+
+def _copy_containers(value):
+    """Copy of the lists, tuples and dictionaries of `value`, down to the
+    values they hold, which are not copied"""
+    if isinstance(value, dict):
+        return {key: _copy_containers(entry) for key, entry in value.items()}
+    if type(value) in (list, tuple):
+        return type(value)(_copy_containers(entry) for entry in value)
+    return value
+
+
+def _is_plain(value):
+    """Whether `_plain` keeps `value` such that the function it was passed
+    to accepts it again. Tuples come back as lists. Arrays do not count:
+    a list has none of their attributes."""
+    if isinstance(value, dict):
+        return all(isinstance(key, str) and _is_plain(entry) for key, entry in value.items())
+    if isinstance(value, (list, tuple)):
+        return all(_is_plain(entry) for entry in value)
+    if isinstance(value, np.generic):
+        return _is_plain(value.item())
+    if isinstance(value, float):
+        return bool(np.isfinite(value))
+    return value is None or isinstance(value, (bool, int, str))
+
+
+def _call_entry(function, args, kwargs):
+    """The entry `call` of a processing step"""
+    return {
+        "function": function,
+        "args": _plain(list(args)),
+        "kwargs": _plain(dict(kwargs)),
+        # False if an argument is not plain data (a function, another
+        # topography, an array): the entry then only describes the argument
+        "replayable": _is_plain(list(args)) and _is_plain(dict(kwargs)),
+    }
+
+
 class DecoratedTopography(AbstractTopography):
     """
     Base class of topographies with parent. Having a parent means that the
@@ -243,6 +396,47 @@ class DecoratedTopography(AbstractTopography):
         """
         superstate, self.parent_topography = state
         super().__setstate__(superstate)
+
+    #: Name of this pipeline step in `processing_steps`, from the vocabulary
+    #: of `SurfaceTopography.IO.processing`
+    _processing_step_name = "other"
+
+    def _processing_step_parameters(self) -> dict:
+        """
+        Parameters of this pipeline step for `processing_steps`. The default
+        names the operation after the class; derived classes report what
+        they do to the heights.
+        """
+        return {"operation": type(self).__name__}
+
+    def _processing_step_call(self):
+        """
+        The call that repeats this pipeline step on another topography, as
+        the name of the pipeline function, its positional and its keyword
+        arguments; `None` if unknown. The default is the call that created
+        the step. Derived classes whose parameters can change afterwards
+        report the current ones.
+        """
+        return self.__dict__.get("_pipeline_call")
+
+    def _processing_step(self):
+        """The entry of this pipeline step in `processing_steps`"""
+        step = {
+            "name": self._processing_step_name,
+            "applied_by": "software",
+            "software": "SurfaceTopography",
+            "parameters": _plain(self._processing_step_parameters()),
+        }
+        call = self._processing_step_call()
+        if call is not None:
+            step["call"] = _call_entry(*call)
+        return step
+
+    @property
+    def processing_steps(self) -> list:
+        # Computed on access: a step whose parameters change (e.g.
+        # `detrend_mode`) reports the current ones
+        return self.parent_topography.processing_steps + [self._processing_step()]
 
     @property
     def info(self) -> dict:

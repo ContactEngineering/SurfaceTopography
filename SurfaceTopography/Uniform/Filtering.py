@@ -46,6 +46,11 @@ class DownsampledUniformTopography(DecoratedUniformTopography):
     :math:`f_x \times f_y` patch by its arithmetic mean.
     """
 
+    _processing_step_name = "filter"
+
+    def _processing_step_parameters(self):
+        return {"type": "downsampling", "factor": self._factor, "mode": self._mode}
+
     def __init__(self, topography, factor, mode='nth', info={}):
         """
         Parameters
@@ -150,6 +155,11 @@ class WindowedUniformTopography(DecoratedUniformTopography):
 
     name = 'windowed_topography'
 
+    _processing_step_name = "filter"
+
+    def _processing_step_parameters(self):
+        return {"type": "window", "window": self._window_name, "direction": self._direction}
+
     def __init__(self, topography, window=None, direction=None, info={}):
         """
         Parameters
@@ -170,7 +180,9 @@ class WindowedUniformTopography(DecoratedUniformTopography):
         """
         super().__init__(topography, info=info)
 
-        self._window_name = window
+        # (scipy takes a window with parameters as a tuple; a list is what
+        # is left of one in stored processing steps)
+        self._window_name = tuple(window) if isinstance(window, list) else window
         self._direction = direction
 
         self._window_data = None
@@ -244,6 +256,8 @@ class WindowedUniformTopography(DecoratedUniformTopography):
         """
         superstate, self._window_name, self._direction = state
         super().__setstate__(superstate)
+        # The window is computed on first use
+        self._window_data = None
 
     @property
     def window_data(self):
@@ -292,6 +306,15 @@ class FourierFilteredUniformTopography(DecoratedUniformTopography):
     """
 
     name = 'filtered_topography'
+
+    _processing_step_name = "filter"
+
+    def _processing_step_parameters(self):
+        return {
+            "type": "Fourier filter",
+            "filter_function": self._filter_function,
+            "isotropic": self._is_filter_isotropic,
+        }
 
     def __init__(self, topography,
                  filter_function=lambda q: q <= 1,
@@ -401,6 +424,9 @@ class FourierFilteredUniformTopography(DecoratedUniformTopography):
 class ShortCutTopography(FourierFilteredUniformTopography):
     name = 'shortcut_filtered_topography'
 
+    def _processing_step_parameters(self):
+        return {"type": "short cut", "cutoff_wavelength": self._cutoff_wavelength, "kind": self._kind}
+
     def __init__(self, topography,
                  cutoff_wavevector=None, cutoff_wavelength=None,
                  kind="circular step",
@@ -501,6 +527,9 @@ class ShortCutTopography(FourierFilteredUniformTopography):
 
 class LongCutTopography(FourierFilteredUniformTopography):
     name = 'longcut_filtered_topography'
+
+    def _processing_step_parameters(self):
+        return {"type": "long cut", "cutoff_wavelength": self._cutoff_wavelength, "kind": self._kind}
 
     def __init__(self, topography,
                  cutoff_wavevector=None, cutoff_wavelength=None,

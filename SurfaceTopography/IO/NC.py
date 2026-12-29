@@ -210,6 +210,12 @@ variables:
         if "json" in self._nc.attributes:
             self._info = json.loads(self._nc.attributes["json"])
 
+        # Processing steps applied by this package before the file was
+        # written
+        self._processing_steps = []
+        if "processing_steps" in self._nc.attributes:
+            self._processing_steps = json.loads(self._nc.attributes["processing_steps"])
+
         if "acquisition_time" in self._info:
             self._info["acquisition_time"] = dateutil.parser.parse(
                 self._info["acquisition_time"]
@@ -410,6 +416,9 @@ variables:
                     info=_info,
                 )
 
+        # The heights of the file are the result of these steps
+        topo._store_processing_steps(self._processing_steps)
+
         if height_scale_factor is not None:
             if "unit" in _info:
                 raise MetadataAlreadyFixedByFile(
@@ -482,6 +491,10 @@ def write_nc_uniform(topography, fobj, format=None):
         info = topography.info.copy()
         if info != {}:
             nc.attributes["json"] = json.dumps(info, ensure_ascii=True, cls=ExtendedJSONEncoder)
+        # The file holds the heights that the pipeline produced
+        steps = topography.processing_steps
+        if steps:
+            nc.attributes["processing_steps"] = json.dumps(steps, ensure_ascii=True)
 
         try:
             nx, ny = topography.nb_grid_pts
@@ -594,6 +607,9 @@ def write_nc_nonuniform(line_scan, fobj, format=None):
             pass
         if info != {}:
             nc.attributes["json"] = json.dumps(info, cls=ExtendedJSONEncoder)
+        steps = line_scan.processing_steps
+        if steps:
+            nc.attributes["processing_steps"] = json.dumps(steps, ensure_ascii=True)
 
         (nx,) = line_scan.nb_grid_pts
 
