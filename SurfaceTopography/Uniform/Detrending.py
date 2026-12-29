@@ -37,7 +37,7 @@ coefficients therefore all carry the unit of the heights.
 import numpy as np
 
 from SurfaceTopography.UniformLineScanAndTopography import (
-    DecoratedUniformTopography, UniformTopographyInterface)
+    DecoratedUniformTopography, LazyHeights, UniformTopographyInterface)
 
 
 def polyfit_line_scan(self, deg):
@@ -314,6 +314,41 @@ def _detrend_2d_slope_coeffs(self):
             slx * sx, sly * sy]
 
 
+def _subtract_polynomial(block, x, y, coeffs):
+    """
+    The heights `block` at the normalized coordinates `x` (first axis) and
+    `y` (second axis) minus the polynomial of degree zero, one or two with
+    coefficients `coeffs`.
+    """
+    x = x.reshape((-1, 1))
+    if len(coeffs) == 1:
+        a0, = coeffs
+        return block - a0
+    elif len(coeffs) == 3:
+        a0, a1x, a1y = coeffs
+        return block - a0 - a1x * x - a1y * y
+    elif len(coeffs) == 6:
+        h0, m, n, mm, nn, mn = coeffs
+        return block - h0 - m * x - n * y - mm * (x * x) - nn * (y * y) - mn * (x * y)
+    raise RuntimeError('Unknown size of coefficients tuple for 2D topographies.')
+
+
+class _DetrendedHeights(LazyHeights):
+    """Heights of a map minus a polynomial, see `LazyHeights`"""
+
+    def __init__(self, parent, coordinates, coeffs):
+        super().__init__(parent)
+        self._x, self._y = coordinates
+        self._coeffs = coeffs
+
+    @property
+    def dtype(self):
+        return np.result_type(self._parent.dtype, float)
+
+    def _evaluate(self, block, key):
+        return _subtract_polynomial(block, self._x[key[0]], self._y[key[1]], self._coeffs)
+
+
 class DetrendedUniformTopography(DecoratedUniformTopography):
     """
     Remove a polynomial trend from a uniform line scan or topography. The
@@ -491,14 +526,7 @@ class DetrendedUniformTopography(DecoratedUniformTopography):
         # derivative), of the polynomial
         mask = None
         for rows in _row_blocks(heights.shape):
-            block = heights[rows]
-            bx = x[rows].reshape((-1, 1))
-            if len(self._coeffs) == 3:
-                a0, a1x, a1y = self._coeffs
-                block = block - a0 - a1x * bx - a1y * y
-            else:
-                h0, m, n, mm, nn, mn = self._coeffs
-                block = block - h0 - m * bx - n * y - mm * (bx * bx) - nn * (y * y) - mn * (bx * y)
+            block = _subtract_polynomial(heights[rows], x[rows], y, self._coeffs)
             result[rows] = np.ma.getdata(block)
             if np.ma.getmask(block) is not np.ma.nomask:
                 if mask is None:
@@ -509,6 +537,16 @@ class DetrendedUniformTopography(DecoratedUniformTopography):
             if np.ma.isMaskedArray(heights):
                 result.fill_value = heights.fill_value
         return result
+
+    def lazy_heights(self):
+        """
+        The detrended heights as an array that is evaluated window by window,
+        see :class:`LazyHeights`: the polynomial is subtracted from the window
+        asked for only.
+        """
+        if self.dim != 2 or getattr(type(self), "heights") is not DetrendedUniformTopography.heights:
+            return super().lazy_heights()
+        return _DetrendedHeights(self.parent_topography.lazy_heights(), _normalized_coordinates(self), self._coeffs)
 
     def stringify_plane(self, fmt=lambda x: str(x)):
         """
