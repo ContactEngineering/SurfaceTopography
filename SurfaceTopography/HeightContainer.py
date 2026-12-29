@@ -268,6 +268,9 @@ def _plain(value):
     if isinstance(value, float):
         # JSON has no infinity or NaN
         return value if np.isfinite(value) else repr(value)
+    if isinstance(value, AbstractTopography):
+        # (The default `repr` has the address of the object)
+        return f"<{type(value).__name__}>"
     if callable(value):
         return getattr(value, "__name__", repr(value))
     return repr(value)

@@ -255,7 +255,12 @@ class FilledTopography(DecoratedUniformTopography):
         return super().__getstate__(), self.fill_value
 
     def __setstate__(self, state):
-        superstate, self.fill_value = state
+        if isinstance(state[1], UniformTopographyInterface):
+            # Pickled before version 1.33: the state is that of the base
+            # class and the fill value was not stored
+            superstate, self.fill_value = state, -np.inf
+        else:
+            superstate, self.fill_value = state
         super().__setstate__(superstate)
 
     def heights(self):

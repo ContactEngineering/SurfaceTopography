@@ -164,6 +164,28 @@ def test_pickling(squeeze):
     assert_same_steps(CHAIN[2](unpickled).processing_steps, run(make_topography()).processing_steps)
 
 
+def test_pickling_keeps_the_parameters_of_the_steps():
+    periodic = Topography(np.random.default_rng(1).random((16, 16)), (2.0, 2.0), periodic=True)
+    for t in [periodic.translate((1, 2)), periodic.superpose(periodic.scale(2.0)), periodic.window("hann"),
+              periodic.fill_undefined_data(1.0)]:
+        unpickled = pickle.loads(pickle.dumps(t))
+        assert unpickled.processing_steps == t.processing_steps
+        np.testing.assert_array_equal(unpickled.heights(), t.heights())
+
+
+def test_filled_topography_pickled_by_an_earlier_version():
+    from SurfaceTopography.Uniform.common import FilledTopography
+    parent = make_topography()
+    t = parent.fill_undefined_data(0.0)
+    # Earlier versions stored the state of the base class only, without the
+    # fill value, the processing steps and the call
+    legacy = FilledTopography.__new__(FilledTopography)
+    legacy.__setstate__(((t.unit, t.info), parent))
+    assert legacy.fill_value == -np.inf
+    assert legacy.parent_topography is parent
+    assert legacy.processing_steps[-1]["parameters"]["method"] == "constant"
+
+
 def test_detrend_coefficients_are_those_fitted_at_the_time():
     t = make_topography().fill_undefined_data(0.0)
     first = t.detrend("curvature")
@@ -284,7 +306,6 @@ def test_steps_hold_the_calls_that_repeat_them():
 
     # ... also after squeezing, pickling and storing
     assert t.squeeze().processing_steps == t.processing_steps
-    t = t.parent_topography  # (windowed topographies cannot be pickled)
     assert pickle.loads(pickle.dumps(t)).processing_steps == t.processing_steps
     assert pickle.loads(pickle.dumps(t)).detrend("center").processing_steps[:-1] == t.processing_steps
 

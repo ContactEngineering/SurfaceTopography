@@ -254,6 +254,8 @@ class WindowedUniformTopography(DecoratedUniformTopography):
         """
         superstate, self._window_name, self._direction = state
         super().__setstate__(superstate)
+        # The window is computed on first use
+        self._window_data = None
 
     @property
     def window_data(self):

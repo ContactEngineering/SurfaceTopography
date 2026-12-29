@@ -852,6 +852,13 @@ class TranslatedTopography(DecoratedUniformTopography):
 
         self._offset = offset
 
+    def __getstate__(self):
+        return super().__getstate__(), self._offset
+
+    def __setstate__(self, state):
+        superstate, self._offset = state
+        super().__setstate__(superstate)
+
     @property
     def offset(self):
         return self._offset
@@ -914,6 +921,14 @@ class CompoundTopography(DecoratedUniformTopography):
             "operation": "superposition",
             "processing_steps": self.parent_topography_b.processing_steps,
         }
+
+    def __getstate__(self):
+        return super().__getstate__(), self.parent_topography_b
+
+    def __setstate__(self, state):
+        superstate, self.parent_topography_b = state
+        super().__setstate__(superstate)
+        self.parent_topography_a = self.parent_topography
 
     def __init__(self, topography_a, topography_b, info={}):
         """
