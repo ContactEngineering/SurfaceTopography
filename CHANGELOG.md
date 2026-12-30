@@ -18,6 +18,41 @@ Change log for SurfaceTopography
 
 <!-- towncrier release notes start -->
 
+v1.33.0 (30Dec26)
+-----------------
+
+- API: `to_netcdf` stores `heights` last, undefined points as the fill value and sizes as
+  doubles; `format` defaults to `None` and accepts the CDF-5 format
+- ENH: `heights_view()` returns the heights of a pipeline as an array evaluated window by
+  window; rescaling and detrending steps compute only the window asked for
+- ENH: NetCDF files are read and written through NuMPI's `NetCDF3File`: no 2 GiB limit,
+  heights read once, streams left open, parallel I/O without netCDF4
+- ENH: `to_zarr_pyramid` takes `detrend_mode`, to record how a topography that owns its
+  heights was detrended
+- ENH: `processing_steps` lists what the pipeline did to the heights (e.g. detrend mode
+  and coefficients); `squeeze`, `to_netcdf` and pickling keep the list
+- ENH: `processing_steps` entries hold the `call` (pipeline function and current
+  arguments) that repeats the step on another topography
+- ENH: Topographies returned by `interpolate_fourier` and similar functions continue the
+  `processing_steps` of their input
+- ENH: Power spectra of topographies with undefined data are estimated from the pairs of
+  defined points, instead of raising `UndefinedDataError`
+- BUG: `derivative` is undefined only where an undefined height enters it; with
+  `interpolation='disable'`, values under the mask were used
+- BUG: A topography with `fill_undefined_data` lost its fill value when pickled
+- BUG: Translated, superposed and windowed topographies can be pickled; a
+  `FilledTopography` pickled by an earlier version loads again
+- PERF: The autocorrelation of maps needs up to 10x less memory and is about 3x faster
+- PERF: Detrending a map fits and subtracts tilt or curvature block by block, which takes
+  1 to 2 times the memory of the heights instead of up to 20 times
+- PERF: `to_netcdf` and `to_zarr_pyramid` evaluate rescaling and detrending steps block by
+  block: writing a detrended map no longer holds a second copy of its heights
+- PERF: `derivative` with linear interpolation, the default, needs 9x less memory for maps
+  and is about 30x faster
+- PERF: `to_netcdf` and `to_zarr_pyramid` convert and write the heights block by block,
+  not through copies of the whole array; the files are unchanged
+- CI: New commits are checked for passwords, keys and tokens
+
 v1.32.0 (22Dec26)
 -----------------
 
