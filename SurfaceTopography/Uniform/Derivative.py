@@ -26,6 +26,7 @@
 """Compute derivatives of uniform line scans and topographies"""
 
 import itertools
+import math
 
 import numpy as np
 
@@ -332,18 +333,25 @@ def _linear_interpolation_weights(shift):
     a fixed displacement `shift` (in pixels, one entry per dimension) from
     every grid point. The triangulation is that of `interpolate_linear`.
 
-    Corners of the interpolation element that have zero weight are included.
-    The caller drops them: a height that does not enter the interpolated
-    value must not make it undefined.
+    Each weight is returned as a tuple of summands rather than as their sum.
+    A weight close to one is one minus a small distance; the weights of a
+    stencil can cancel this one, and the distance is lost if it has been
+    rounded away before. The caller sums all summands of a grid offset with
+    `math.fsum`. The distances to both edges of the cell are computed from
+    the displacement independently for the same reason.
     """
     base = np.floor(shift).astype(int)
+    # Distances to the lower and to the upper edge of the cell
+    lower, upper = shift - base, (base + 1) - shift
     if len(shift) == 1:
-        (i,), (fx,) = base, shift - base
-        return [((i,), 1 - fx), ((i + 1,), fx)]
-    (i, j), (fx, fy) = base, shift - base
+        (i,), (fx,), (gx,) = base, lower, upper
+        if fx > 0.5:
+            return [((i,), (gx,)), ((i + 1,), (1, -gx))]
+        return [((i,), (1, -fx)), ((i + 1,), (fx,))]
+    (i, j), (fx, fy), (gx, gy) = base, lower, upper
     if fx + fy > 1:
-        return [((i + 1, j + 1), fx + fy - 1), ((i, j + 1), 1 - fx), ((i + 1, j), 1 - fy)]
-    return [((i, j), 1 - fx - fy), ((i + 1, j), fx), ((i, j + 1), fy)]
+        return [((i + 1, j + 1), (1, -gx, -gy)), ((i, j + 1), (gx,)), ((i + 1, j), (gy,))]
+    return [((i, j), (1, -fx, -fy)), ((i + 1, j), (fx,)), ((i, j + 1), (fy,))]
 
 
 def _periodic_ranges(start, stop, nb_grid_pts):
@@ -643,15 +651,17 @@ def derivative(
                 if op.stencil.ndim != self.dim:
                     raise ValueError(f"The derivative operator has {op.stencil.ndim} dimensions, but the "
                                      f"topography has {self.dim}.")
-                terms = {}
+                summands = {}
                 for stencil_coordinate, stencil_value in np.ndenumerate(op.stencil):
                     if stencil_value:
                         shift = (op.lbounds + stencil_coordinate) * s
-                        for offset, weight in _linear_interpolation_weights(shift):
-                            # A height of zero weight does not enter the derivative; if it is undefined, the
-                            # derivative is not
-                            if weight != 0:
-                                terms[offset] = terms.get(offset, 0) + stencil_value * weight
+                        for offset, weights in _linear_interpolation_weights(shift):
+                            summands.setdefault(offset, []).extend(stencil_value * weight for weight in weights)
+                # A height of zero weight does not enter the derivative; if it is undefined, the derivative
+                # is not. This includes weights that cancel, such as the central height of a central
+                # difference at half the grid spacing.
+                terms = {offset: math.fsum(values) for offset, values in summands.items()}
+                terms = {offset: weight for offset, weight in terms.items() if weight != 0}
                 # Heights are wrapped periodically; for nonperiodic data, only
                 # points that need no wrapping are computed
                 region = (slice(None),) * self.dim if is_periodic else _nonperiodic_slices(s, op)
@@ -678,6 +688,9 @@ def derivative(
             with np.errstate(invalid="ignore", over="ignore"):
                 # The sum is finite only if all values are (and needs no temporary array)
                 all_finite = np.isfinite(np.sum(_der))
+                if not all_finite:
+                    # The sum of finite values may overflow; the extrema are NaN if any value is
+                    all_finite = np.isfinite(np.min(_der)) and np.isfinite(np.max(_der))
             if not all_finite:
                 _der = np.ma.masked_invalid(_der, copy=False)
 

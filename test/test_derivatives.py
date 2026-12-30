@@ -604,6 +604,35 @@ def test_derivatives_of_constant_heights_vanish(scale_factor, n):
         np.testing.assert_array_equal(d, 0)
 
 
+@pytest.mark.parametrize("scale_factor", [2 ** -55, 1e-8, 0.3, 0.5])
+@pytest.mark.parametrize("operator", [Derivative.first_1d, Derivative.first_central_1d])
+def test_slope_of_ramp_at_small_scale_factors(scale_factor, operator):
+    # The interpolation weights differ from one and zero by less than the
+    # rounding error of one
+    t = UniformLineScan(1e3 + np.arange(16.0), 16.0)
+    np.testing.assert_allclose(t.derivative(1, scale_factor=scale_factor, operator=operator), 1, rtol=1e-12)
+    t = Topography(1e3 + np.arange(8.0).reshape(-1, 1) + 2 * np.arange(9.0).reshape(1, -1), (8.0, 9.0))
+    dx, dy = t.derivative(1, scale_factor=scale_factor)
+    np.testing.assert_allclose(dx, 1, rtol=1e-12)
+    np.testing.assert_allclose(dy, 2, rtol=1e-12)
+
+
+def test_height_whose_weights_cancel_does_not_mask_derivative():
+    # Central difference at half the grid spacing: the weights of the central
+    # height cancel
+    h = np.ma.masked_array(np.arange(9.0) ** 2, mask=np.arange(9) == 4)
+    d = UniformLineScan(h, 9.0).derivative(1, scale_factor=0.5, operator=Derivative.first_central_1d)
+    # ...and only the derivatives at its two neighbors are undefined
+    np.testing.assert_array_equal(np.ma.getmaskarray(d), [False, False, True, False, True, False, False])
+    np.testing.assert_allclose(d.compressed(), [2, 4, 8, 12, 14])
+
+
+def test_finite_derivatives_whose_sum_overflows_are_not_masked():
+    d = UniformLineScan(np.array([-1e308, 0, 1e308]), 3.0).derivative(1)
+    assert not isinstance(d, np.ma.MaskedArray)
+    np.testing.assert_allclose(d, [1e308, 1e308])
+
+
 def test_operator_of_wrong_dimension_is_rejected():
     t = UniformLineScan(np.arange(8.0), 8.0)
     with pytest.raises(ValueError):
