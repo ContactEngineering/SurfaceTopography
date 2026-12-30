@@ -29,6 +29,7 @@ Power-spectral density for uniform topographies.
 """
 
 import numpy as np
+from NuMPI import MPI
 
 from ..Exceptions import NoReliableDataError, UndefinedDataError
 from ..HeightContainer import UniformTopographyInterface
@@ -122,7 +123,14 @@ def _power_spectrum_with_undefined_data(self, window, direction):
     # Imported here to keep the import of this module fast
     import scipy.fft
 
-    if self.is_domain_decomposed:
+    # Whether this process holds the full grid is a local property, but all
+    # processes must take the same decision. (`has_undefined_data` of a map is
+    # collective, so all processes get here.)
+    decomposed = self.is_domain_decomposed
+    communicator = self.communicator
+    if self.dim == 2 and communicator is not None and communicator.size > 1:
+        decomposed = communicator.allreduce(decomposed, op=MPI.LOR)
+    if decomposed:
         raise UndefinedDataError('This topography has undefined data (missing data points). Power-spectrum cannot be '
                                  'computed for domain-decomposed topographies with missing data points.')
 
@@ -161,7 +169,8 @@ def _power_spectrum_with_undefined_data(self, window, direction):
     window_correlation = correlate(window_data)
 
     # Rescale each lag to the weight that it has without undefined points
-    has_pairs = masked_window_correlation > _MIN_PAIR_WEIGHT * window_correlation.flat[0]
+    # (windows such as 'flattop' have negative lobes and hence negative weights)
+    has_pairs = np.abs(masked_window_correlation) > _MIN_PAIR_WEIGHT * window_correlation.flat[0]
     correlation *= window_correlation
     np.divide(correlation, masked_window_correlation, out=correlation, where=has_pairs)
     correlation[np.logical_not(has_pairs)] = 0.0

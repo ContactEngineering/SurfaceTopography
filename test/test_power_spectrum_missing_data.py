@@ -142,6 +142,22 @@ def test_line_scan_with_undefined_points():
     np.testing.assert_allclose(C[8], 128 / 4, rtol=0.05)
 
 
+def test_window_with_negative_lobes():
+    """The pair weights of a window that changes sign ('flattop') can be negative"""
+    nx = 64
+    complete = UniformLineScan(np.full(nx, 1.3), 2.0, periodic=True)
+    mask = np.zeros(nx, dtype=bool)
+    mask[20] = True
+    t = UniformLineScan(np.ma.masked_array(complete.heights(), mask=mask), 2.0, periodic=True)
+    # All lags have pairs and the heights are constant: the estimate is exact
+    np.testing.assert_allclose(_power_spectrum_with_undefined_data(t, 'flattop', 'x'),
+                               _power_spectrum_with_undefined_data(complete, 'flattop', 'x'),
+                               atol=1e-9 * nx ** 2)
+    np.testing.assert_allclose(_power_spectrum_with_undefined_data(complete, 'flattop', 'x'),
+                               np.abs(np.fft.fft(complete.window('flattop').heights())) ** 2,
+                               atol=1e-9 * nx ** 2)
+
+
 def test_power_spectrum_map_with_undefined_data():
     heights = _rough_map((32, 24), True)
     t = Topography(np.ma.masked_array(heights, mask=_random_mask(heights.shape, 0.05)), (2.0, 1.5), periodic=True)
