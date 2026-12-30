@@ -171,6 +171,9 @@ def _power_spectrum_with_undefined_data(self, window, direction):
     # Rescale each lag to the weight that it has without undefined points
     # (windows such as 'flattop' have negative lobes and hence negative weights)
     has_pairs = np.abs(masked_window_correlation) > _MIN_PAIR_WEIGHT * window_correlation.flat[0]
+    # Lag zero pairs each defined point with itself: it has a weight unless
+    # the window vanishes at all defined points, however small
+    has_pairs.flat[0] = masked_window_correlation.flat[0] > 0
     correlation *= window_correlation
     np.divide(correlation, masked_window_correlation, out=correlation, where=has_pairs)
     correlation[np.logical_not(has_pairs)] = 0.0

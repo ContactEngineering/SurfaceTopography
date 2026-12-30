@@ -158,6 +158,17 @@ def test_window_with_negative_lobes():
                                atol=1e-9 * nx ** 2)
 
 
+def test_defined_points_where_the_window_is_small():
+    """Lag zero keeps its weight, so that the weighted mean square is conserved"""
+    nx = 512
+    mask = np.ones(nx, dtype=bool)
+    mask[1] = False
+    t = UniformLineScan(np.ma.masked_array(np.ones(nx), mask=mask), 1.0, periodic=False)
+    power = _power_spectrum_with_undefined_data(t, 'hann', 'x')
+    # Parseval: The mean of the estimate is N times the weighted mean square of the heights, which is one
+    np.testing.assert_allclose(power.mean(), nx)
+
+
 def test_power_spectrum_map_with_undefined_data():
     heights = _rough_map((32, 24), True)
     t = Topography(np.ma.masked_array(heights, mask=_random_mask(heights.shape, 0.05)), (2.0, 1.5), periodic=True)
