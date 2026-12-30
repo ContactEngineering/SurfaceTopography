@@ -533,6 +533,23 @@ def test_scaled_derivative_matches_interpolated_heights(n, scale_factor, periodi
     np.testing.assert_allclose(d, reference, atol=1e-9 * np.abs(reference).max())
 
 
+@pytest.mark.parametrize("periodic", [True, False])
+@pytest.mark.parametrize("scale_factor", [0.25, 0.75, 1.6])
+def test_stencil_points_inside_the_interpolation_triangles(scale_factor, periodic):
+    # x-difference displaced along y: its points are inside the lower (0.25) and the upper (0.75) triangle
+    op = Derivative.DiscreteDerivative([0, 1], [[-1], [1]])
+    t = Topography(np.random.default_rng(4).random((40, 30)), (3.0, 2.0), periodic=periodic)
+    d = t.derivative(1, scale_factor=scale_factor, operator=op)
+    interpolator = t.interpolate_linear()
+    i, j = np.indices(t.nb_grid_pts)
+    px, py = t.pixel_size
+    reference = (interpolator((i + scale_factor) * px, (j + scale_factor) * py, periodic=True)
+                 - interpolator(i * px, (j + scale_factor) * py, periodic=True)) / (scale_factor * px)
+    if not periodic:
+        reference = trim_nonperiodic(reference, (scale_factor, scale_factor), op)
+    np.testing.assert_allclose(d, reference, atol=1e-12)
+
+
 def test_stencil_larger_than_the_data():
     t = Topography(np.random.default_rng(3).random((5, 6)), (5.0, 6.0), periodic=True)
     dx, dy = t.derivative(1, scale_factor=13)
