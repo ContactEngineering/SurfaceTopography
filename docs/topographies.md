@@ -170,8 +170,8 @@ print(l.has_undefined_data, l.heights())  # True [1.0 2.0 -- 4.0]
 ```
 
 Functions that cannot handle undefined data raise `UndefinedDataError`, e.g.
-the power spectral densities; the autocorrelation functions average over the
-defined points. The
+the moments of the power spectral density; the power spectral densities and
+the autocorrelation functions use the pairs of defined points. The
 pipeline functions `fill_undefined_data` and
 `interpolate_undefined_data` remove the mask ([imputation](pipelines.md)).
 `NonuniformLineScan` cannot hold undefined data; its constructor rejects

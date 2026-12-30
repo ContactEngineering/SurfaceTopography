@@ -29,12 +29,162 @@ Power-spectral density for uniform topographies.
 """
 
 import numpy as np
+from NuMPI import MPI
 
 from ..Exceptions import NoReliableDataError, UndefinedDataError
 from ..HeightContainer import UniformTopographyInterface
 from ..Support import doi, fold_fft_half
 from ..Support.Regression import bin_average, make_grid, resample, resample_radial
 from .common import check_profile_decomposition, mean_over_profiles
+
+# Lags for which the pairs of defined points carry less than this fraction of
+# the total weight of the window are treated as lags without data
+_MIN_PAIR_WEIGHT = 1e-10
+
+
+def _wrap_lags(correlation, nb_grid_pts, axis):
+    r"""
+    Turn a linear correlation, given for the lags :math:`-(N-1), \dots, N-1`
+    in the layout of an FFT of at least :math:`2N-1` points, into the
+    circular correlation of :math:`N` points: lag :math:`d-N` is added to
+    lag :math:`d`.
+    """
+    nb_fft_pts = correlation.shape[axis]
+    if nb_fft_pts == nb_grid_pts:
+        return correlation
+
+    def lags(start, stop):
+        return (slice(None),) * axis + (slice(start, stop),)
+
+    wrapped = correlation[lags(0, nb_grid_pts)].copy()
+    wrapped[lags(1, nb_grid_pts)] += correlation[lags(nb_fft_pts - nb_grid_pts + 1, nb_fft_pts)]
+    return wrapped
+
+
+def _power_spectrum_with_undefined_data(self, window, direction):
+    r"""
+    Squared magnitude of the discrete Fourier transform of the (windowed)
+    heights of a topography with undefined data points, i.e. the estimate of
+    what :math:`|\mathrm{FFT}(w h)|^2` would be if all heights were known.
+
+    The squared magnitude of the transform of the windowed heights
+    :math:`g = wh` is the transform of their correlation,
+
+    .. math::
+
+        |\mathrm{FFT}(g)|^2 = \mathrm{FFT}\left[c_{gg}\right], \qquad
+        c_{ab}(d) = \sum_x a(x)\, b(x + d),
+
+    and each lag :math:`d` of that correlation estimates the height-height
+    correlation :math:`\langle h(x) h(x+d)\rangle`, weighted with the
+    correlation :math:`c_{ww}(d)` of the window. Undefined points remove
+    pairs of points from the sum. With the mask :math:`m` (1 at defined and
+    0 at undefined points), :math:`W = mw` and :math:`g = Wh`, the pairs
+    that remain have the weight :math:`c_{WW}(d)`, and
+
+    .. math::
+
+        |\mathrm{FFT}(wh)|^2 \approx \mathrm{FFT}\left[
+            \frac{c_{gg}(d)}{c_{WW}(d)}\, c_{ww}(d)\right]
+
+    rescales every lag to the weight that it has without undefined points.
+    Lags without pairs of defined points do not contribute. This is the
+    estimator of Parzen (1963) for amplitude-modulated data, with the window
+    of the periodogram as lag window. It equals the periodogram if no point
+    is undefined. Unlike the periodogram, it can be (slightly) negative.
+
+    Correlations are circular for periodic topographies. For nonperiodic
+    topographies they are computed for all lags with zero padding and
+    wrapped onto the grid after rescaling, since the wavevectors of the
+    discrete Fourier transform sample the transform of the wrapped
+    correlation.
+
+    Parameters
+    ----------
+    self : :obj:`Topography` or :obj:`UniformLineScan`
+        Container with height information.
+    window : str
+        Window, see `power_spectrum_from_profile`.
+    direction : {'x', 'radial'}
+        'x' correlates along the profiles (line scans, or all profiles of a
+        map; the pairs of all profiles are pooled) and 'radial' in two
+        dimensions.
+
+    Returns
+    -------
+    power : np.ndarray
+        Estimate of :math:`|\mathrm{FFT}(wh)|^2` in the layout of the FFT;
+        for the profiles of a map, the average over the profiles.
+
+    References
+    ----------
+    E. Parzen, Sankhya A 25, 383-392 (1963)
+    """
+    # Imported here to keep the import of this module fast
+    import scipy.fft
+
+    # Whether this process holds the full grid is a local property, but all
+    # processes must take the same decision. (`has_undefined_data` of a map is
+    # collective, so all processes get here.)
+    decomposed = self.is_domain_decomposed
+    communicator = self.communicator
+    if self.dim == 2 and communicator is not None and communicator.size > 1:
+        decomposed = communicator.allreduce(decomposed, op=MPI.LOR)
+    if decomposed:
+        raise UndefinedDataError('This topography has undefined data (missing data points). Power-spectrum cannot be '
+                                 'computed for domain-decomposed topographies with missing data points.')
+
+    heights = self.heights()
+    defined = np.logical_not(np.ma.getmaskarray(heights))
+    if not defined.any():
+        raise UndefinedDataError('This topography has no defined data points.')
+    heights = np.where(defined, np.ma.getdata(heights), 0.0)
+
+    # The (normalized) window as an array of the shape of the heights
+    window_data = self.window(window=window, direction=direction).window_data
+    if window_data is None:
+        window_data = np.ones(heights.shape)
+    elif window_data.ndim < heights.ndim:
+        window_data = np.broadcast_to(window_data.reshape(-1, 1), heights.shape)
+
+    axes = (0,) if direction == 'x' else (0, 1)
+    nb_grid_pts = tuple(heights.shape[axis] for axis in axes)
+    if self.is_periodic:
+        nb_fft_pts = nb_grid_pts
+    else:
+        # Zero padding to at least 2N - 1 points separates the periodic images
+        nb_fft_pts = tuple(scipy.fft.next_fast_len(2 * n - 1, real=True) for n in nb_grid_pts)
+
+    def correlate(values):
+        """Correlation of `values` with itself; summed over the profiles for direction 'x'"""
+        spectrum = np.abs(scipy.fft.rfftn(values, s=nb_fft_pts, axes=axes)) ** 2
+        if spectrum.ndim > len(axes):
+            spectrum = spectrum.sum(axis=1)
+        return scipy.fft.irfftn(spectrum, s=nb_fft_pts, axes=axes)
+
+    masked_window = np.where(defined, window_data, 0.0)
+    correlation = correlate(masked_window * heights)
+    masked_window_correlation = correlate(masked_window)
+    del masked_window
+    window_correlation = correlate(window_data)
+
+    # Rescale each lag to the weight that it has without undefined points
+    # (windows such as 'flattop' have negative lobes and hence negative weights)
+    has_pairs = np.abs(masked_window_correlation) > _MIN_PAIR_WEIGHT * window_correlation.flat[0]
+    # Lag zero pairs each defined point with itself: it has a weight unless
+    # the window vanishes at all defined points, however small
+    has_pairs.flat[0] = masked_window_correlation.flat[0] > 0
+    correlation *= window_correlation
+    np.divide(correlation, masked_window_correlation, out=correlation, where=has_pairs)
+    correlation[np.logical_not(has_pairs)] = 0.0
+
+    for axis, n in enumerate(nb_grid_pts):
+        correlation = _wrap_lags(correlation, n, axis)
+    power = scipy.fft.fftn(correlation).real
+    if heights.ndim > len(axes):
+        # Mean over the profiles
+        power /= heights.shape[1]
+    return power
 
 
 @doi('10.1088/2051-672X/aa51f8')
@@ -97,15 +247,38 @@ def power_spectrum_from_profile(self, window=None, reliable=True, resampling_met
     C : np.ndarray or np.ma.MaskedArray
         Power spectral density. (Units: length³)
 
+    Notes
+    -----
+    For topographies with undefined (missing) data points, the PSD is
+    estimated from the pairs of defined points: the square of the Fourier
+    transform is replaced by the transform of the correlation of the
+    windowed heights, in which every distance is rescaled by the weight of
+    the pairs of points that undefined data removed,
+
+    .. math::
+
+        |\tilde h(q_k)|^2 \to \Delta x^2\, \mathrm{FFT}\left[
+            \frac{c_{gg}(d)}{c_{WW}(d)}\, c_{ww}(d)\right], \qquad
+        c_{ab}(d) = \sum_i a_i b_{i+d},
+
+    with the window :math:`w`, :math:`W = w` at defined and :math:`W = 0`
+    at undefined points and :math:`g = Wh`. For topography maps, the sums
+    run over the pairs of all profiles. This is the PSD above if no point
+    is undefined. The estimate is unbiased, but it scatters, and can be
+    negative, where the PSD is small compared to its largest values. The
+    PSD of interpolated data, e.g.
+    `topography.interpolate_undefined_data().power_spectrum_from_profile()`,
+    does not scatter, but is too small at large wavevectors, by about the
+    fraction of undefined points.
+
     References
     ----------
     T. D. B. Jacobs, T. Junge, L. Pastewka, Surf. Topogr. Metrol. Prop. 5,
     013001 (2017), https://doi.org/10.1088/2051-672X/aa51f8
+
+    E. Parzen, Sankhya A 25, 383-392 (1963)
     """
     check_profile_decomposition(self)
-    if self.has_undefined_data:
-        raise UndefinedDataError('This topography has undefined data (missing data points). Power-spectrum cannot be '
-                                 'computed for topographies with missing data points.')
 
     try:
         nx, ny = self.nb_grid_pts
@@ -114,15 +287,27 @@ def power_spectrum_from_profile(self, window=None, reliable=True, resampling_met
         nx, = self.nb_grid_pts
         sx, = self.physical_sizes
 
-    h = self.window(window=window, direction='x').heights()
-
-    # Compute FFT and normalize
-    fourier_topography = sx / nx * np.fft.fft(h, axis=0)
     dq = 2 * np.pi / sx
     q = dq * np.arange(nx // 2)
 
-    # This is the raw power spectral density
-    C_raw = (np.abs(fourier_topography) ** 2) / sx
+    if self.has_undefined_data:
+        # Estimate from the pairs of defined points; this already is the mean
+        # over the profiles
+        C_raw = (sx / nx) ** 2 / sx * _power_spectrum_with_undefined_data(self, window, 'x')
+
+        def profile_mean(values):
+            return values
+    else:
+        def profile_mean(values):
+            return mean_over_profiles(self, values)
+
+        h = self.window(window=window, direction='x').heights()
+
+        # Compute FFT and normalize
+        fourier_topography = sx / nx * np.fft.fft(h, axis=0)
+
+        # This is the raw power spectral density
+        C_raw = (np.abs(fourier_topography) ** 2) / sx
 
     # Fold +q and -q branches. Note: Entry q=0 appears just once, hence
     # exclude from average!
@@ -137,7 +322,7 @@ def power_spectrum_from_profile(self, window=None, reliable=True, resampling_met
                 raise NoReliableDataError('Dataset contains no reliable data.')
             q = q[mask]
             C_all = C_all[mask]
-        return q, mean_over_profiles(self, C_all)
+        return q, profile_mean(C_all)
     else:
         short_cutoff = 2 * np.pi / self.short_reliability_cutoff(2 * sx / nx) if reliable else np.pi * nx / sx
         if isinstance(collocation, str) and collocation == 'log':
@@ -146,7 +331,7 @@ def power_spectrum_from_profile(self, window=None, reliable=True, resampling_met
             C_all = C_all[1:]
         # All profiles share the same wavevectors, so the bin average over
         # all profiles equals the bin average of their mean
-        C_all = mean_over_profiles(self, C_all)
+        C_all = profile_mean(C_all)
         # The smallest positive wavevector limits the resampling range; note
         # that q = 0 has either been stripped above (log collocation) or
         # carries the (uninteresting) mean of the topography. Using q[1]
@@ -220,15 +405,22 @@ def power_spectrum_from_area(self, window=None, reliable=True, collocation='log'
         Full 2D power spectral density in the layout of `np.fft.fft2`,
         only returned if `return_map` is True. (Units: length⁴)
 
+    Notes
+    -----
+    For topographies with undefined (missing) data points, the PSD is
+    estimated from the pairs of defined points: the square of the Fourier
+    transform is replaced by the transform of the two-dimensional
+    correlation of the windowed heights, in which every distance vector is
+    rescaled by the weight of the pairs of points that undefined data
+    removed; see `power_spectrum_from_profile`.
+
     References
     ----------
     T. D. B. Jacobs, T. Junge, L. Pastewka, Surf. Topogr. Metrol. Prop. 5,
     013001 (2017), https://doi.org/10.1088/2051-672X/aa51f8
-    """
-    if self.has_undefined_data:
-        raise UndefinedDataError('This topography has undefined data (missing data points). Power-spectrum cannot be '
-                                 'computed for topographies with missing data points.')
 
+    E. Parzen, Sankhya A 25, 383-392 (1963)
+    """
     nx, ny = self.nb_grid_pts
     sx, sy = self.physical_sizes
 
@@ -244,15 +436,19 @@ def power_spectrum_from_area(self, window=None, reliable=True, collocation='log'
         if short_cutoff is not None:
             qmax = min(qmax, 2 * np.pi / short_cutoff)
 
-    h = self.window(window=window, direction='radial').heights()
+    if self.has_undefined_data:
+        # Estimate from the pairs of defined points
+        C_qk = self.area_per_pt ** 2 / (sx * sy) * _power_spectrum_with_undefined_data(self, window, 'radial')
+    else:
+        h = self.window(window=window, direction='radial').heights()
 
-    if self.is_domain_decomposed:
-        return _power_spectrum_from_area_decomposed(self, h, qmax, collocation, nb_points, nb_points_per_decade,
-                                                    return_map, resampling_method)
+        if self.is_domain_decomposed:
+            return _power_spectrum_from_area_decomposed(self, h, qmax, collocation, nb_points, nb_points_per_decade,
+                                                        return_map, resampling_method)
 
-    # Compute FFT and normalize
-    surface_qk = self.area_per_pt * np.fft.fft2(h)
-    C_qk = abs(surface_qk) ** 2 / (sx * sy)  # pylint: disable=invalid-name
+        # Compute FFT and normalize
+        surface_qk = self.area_per_pt * np.fft.fft2(h)
+        C_qk = abs(surface_qk) ** 2 / (sx * sy)  # pylint: disable=invalid-name
 
     # Radial average
     q_val, q_edges, C_val, _ = resample_radial(C_qk, physical_sizes=(2 * np.pi * nx / sx, 2 * np.pi * ny / sy),

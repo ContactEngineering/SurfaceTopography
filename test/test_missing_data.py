@@ -29,7 +29,6 @@ import numpy as np
 import pytest
 from NuMPI.Testing.Fixtures import serial_only
 
-from SurfaceTopography.Exceptions import UndefinedDataError
 from SurfaceTopography.IO import open_topography, read_topography
 
 pytestmark = serial_only
@@ -165,9 +164,6 @@ def test_exception(
         assert np.all(np.isfinite(A.compressed()))
         assert np.all(A.compressed() >= 0)
 
-    # This raises an exception because the PSD intrinsically requires a Fourier
-    # transform which cannot be computed with missing data points
-    with pytest.raises(UndefinedDataError):
-        topo.power_spectrum_from_profile()
-    with pytest.raises(UndefinedDataError):
-        topo.power_spectrum_from_area()
+    # The power spectra are estimated from pairs of defined points
+    for q, C in [topo.power_spectrum_from_profile(), topo.power_spectrum_from_area()]:
+        assert np.all(np.isfinite(C.compressed()))
