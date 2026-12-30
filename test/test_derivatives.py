@@ -26,6 +26,7 @@
 Test derivatives
 """
 import os
+import tracemalloc
 
 import numpy as np
 import pytest
@@ -492,3 +493,227 @@ def test_discrete_derivative_validation():
         op.stencil[0] = 2
     with pytest.raises(ValueError):
         op.lbounds[0] = 2
+
+
+def _derivative_from_interpolation(topography, n, scale_factor, op):
+    """Reference: evaluate the interpolated heights at every stencil point"""
+    nb_grid_pts = np.array(topography.nb_grid_pts)
+    interpolator = topography.interpolate_linear()
+    indices = np.indices(nb_grid_pts)
+    result = np.zeros(nb_grid_pts)
+    for k, coefficient in np.ndenumerate(op.stencil):
+        if coefficient != 0:
+            positions = [
+                (i + (lower + o) * s) * p
+                for i, lower, o, s, p in zip(indices, op.lbounds, k, scale_factor, topography.pixel_size)
+            ]
+            result += coefficient * interpolator(*positions, periodic=True)
+    if not topography.is_periodic:
+        result = trim_nonperiodic(result, scale_factor, op)
+    direction = Derivative._operator_direction(op)
+    return result / (scale_factor[direction] * topography.pixel_size[direction]) ** n
+
+
+@pytest.mark.parametrize("periodic", [True, False])
+@pytest.mark.parametrize("scale_factor", [(1, 1), (2, 3), (1.3, 2.8), (0.4, 0.3), (7.5, 9)])
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_scaled_derivative_matches_interpolated_heights(n, scale_factor, periodic):
+    # Large enough for several blocks of rows
+    h = np.random.default_rng(2).random((600, 500))
+    t = Topography(h, (3.0, 2.0), periodic=periodic)
+    derivatives = t.derivative(n, scale_factor=[scale_factor])
+    for (d,), op in zip(derivatives, Derivative._get_default_derivative_operator(n, 2)):
+        reference = _derivative_from_interpolation(t, n, scale_factor, op)
+        np.testing.assert_allclose(d, reference, atol=1e-9 * np.abs(reference).max())
+
+    line = UniformLineScan(h[:, 0], 3.0, periodic=periodic)
+    (d,) = line.derivative(n, scale_factor=[scale_factor[0]])
+    op = Derivative._get_default_derivative_operator(n, 1)
+    reference = _derivative_from_interpolation(line, n, scale_factor[:1], op)
+    np.testing.assert_allclose(d, reference, atol=1e-9 * np.abs(reference).max())
+
+
+@pytest.mark.parametrize("periodic", [True, False])
+@pytest.mark.parametrize("scale_factor", [0.25, 0.75, 1.6])
+def test_stencil_points_inside_the_interpolation_triangles(scale_factor, periodic):
+    # x-difference displaced along y: its points are inside the lower (0.25) and the upper (0.75) triangle
+    op = Derivative.DiscreteDerivative([0, 1], [[-1], [1]])
+    t = Topography(np.random.default_rng(4).random((40, 30)), (3.0, 2.0), periodic=periodic)
+    d = t.derivative(1, scale_factor=scale_factor, operator=op)
+    interpolator = t.interpolate_linear()
+    i, j = np.indices(t.nb_grid_pts)
+    px, py = t.pixel_size
+    reference = (interpolator((i + scale_factor) * px, (j + scale_factor) * py, periodic=True)
+                 - interpolator(i * px, (j + scale_factor) * py, periodic=True)) / (scale_factor * px)
+    if not periodic:
+        reference = trim_nonperiodic(reference, (scale_factor, scale_factor), op)
+    np.testing.assert_allclose(d, reference, atol=1e-12)
+
+
+def test_stencil_larger_than_the_data():
+    t = Topography(np.random.default_rng(3).random((5, 6)), (5.0, 6.0), periodic=True)
+    dx, dy = t.derivative(1, scale_factor=13)
+    np.testing.assert_allclose(dx * 13, np.roll(t.heights(), -13, axis=0) - t.heights())
+    np.testing.assert_allclose(dy * 13, np.roll(t.heights(), -13, axis=1) - t.heights(), atol=1e-12)
+
+    t = Topography(t.heights(), (5.0, 6.0), periodic=False)
+    dx, dy = t.derivative(1, scale_factor=13)
+    # The stencils of both directions are stored on 2 x 2 points, which are trimmed in both directions
+    assert dx.shape == dy.shape == (0, 0)
+
+
+@pytest.mark.parametrize("interpolation", ["disable", "linear"])
+@pytest.mark.parametrize("dtype", [float, np.int32])
+def test_undefined_point_makes_its_derivatives_undefined(interpolation, dtype):
+    h = (100 * np.random.default_rng(4).random((8, 8))).astype(dtype)
+    mask = np.zeros_like(h, dtype=bool)
+    mask[4, 5] = True
+    # The value under the mask must not enter any derivative
+    h[4, 5] = 10000
+    t = Topography(np.ma.masked_array(h, mask=mask), (8.0, 8.0), periodic=True)
+    dx, dy = t.derivative(1, scale_factor=2, interpolation=interpolation)
+    # Exactly the derivatives that involve the undefined point are undefined
+    expected = np.zeros_like(mask)
+    expected[[4, 2], 5] = True
+    np.testing.assert_array_equal(np.ma.getmaskarray(dx), expected)
+    expected = np.zeros_like(mask)
+    expected[4, [5, 3]] = True
+    np.testing.assert_array_equal(np.ma.getmaskarray(dy), expected)
+    h = h.astype(float)
+    np.testing.assert_allclose(dx[6], (h[0] - h[6]) / 2)
+    assert abs(dx).max() < 100 and abs(dy).max() < 100
+
+
+def test_undefined_point_with_interpolated_heights():
+    h = np.random.default_rng(4).random((8, 8))
+    mask = np.zeros_like(h, dtype=bool)
+    mask[4, 5] = True
+    t = Topography(np.ma.masked_array(h, mask=mask), (8.0, 8.0), periodic=True)
+    # dx is h(x + 1.5, y) - h(x, y); the heights at x + 1 and x + 2 are interpolated
+    (dx,), (dy,) = t.derivative(1, scale_factor=[(1.5, 1)])
+    expected = np.zeros_like(mask)
+    expected[[4, 3, 2], 5] = True
+    np.testing.assert_array_equal(np.ma.getmaskarray(dx), expected)
+
+
+def test_memory_of_derivative():
+    """The derivatives are the only arrays of the size of the heights"""
+    t = Topography(np.random.default_rng(5).random((1024, 1024)), (1.0, 1.0), periodic=False)
+    for scale_factor in [1, 2.3]:
+        tracemalloc.start()
+        try:
+            t.derivative(1, scale_factor=scale_factor)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        # Two directions, and temporary arrays of blocks and boolean flags
+        assert peak < 2.6 * t.heights().nbytes
+
+
+def _traced_peak(function):
+    tracemalloc.start()
+    try:
+        function()
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.mark.parametrize("shape", [(1, 400000), (400000, 1), (3, 150000)])
+def test_memory_of_derivative_of_map_with_large_aspect_ratio(shape):
+    # Blocks are bounded in both directions
+    t = Topography(np.random.default_rng(1).random(shape), (1.0, 1.0), periodic=True)
+    peak = _traced_peak(lambda: t.derivative(1, scale_factor=1.5))
+    assert peak < 2.9 * t.heights().nbytes
+
+
+def test_memory_of_derivative_with_undefined_data():
+    # The heights are not copied to mark undefined points
+    h = np.ma.masked_array(np.random.default_rng(1).random((600, 700)))
+    h[13, 17] = np.ma.masked
+    t = Topography(h, (1.0, 1.0), periodic=True)
+    t.heights()
+    peak = _traced_peak(lambda: t.derivative(1, scale_factor=1.5))
+    assert peak < 2.9 * h.data.nbytes
+    dx, dy = t.derivative(1)
+    assert np.ma.getmaskarray(dx).sum() == 2 and np.ma.getmaskarray(dy).sum() == 2
+
+
+def test_values_stored_at_undefined_points_do_not_matter():
+    rng = np.random.default_rng(2)
+    data = rng.random((12, 11))
+    mask = rng.random((12, 11)) < 0.1
+    results = []
+    for fill in [0.0, np.inf, 1e300]:
+        t = Topography(np.ma.masked_array(np.where(mask, fill, data), mask=mask), (1.0, 1.0))
+        results += [t.derivative(2, scale_factor=1.3)]
+    for dx, dy in results[1:]:
+        for d, d0 in zip([dx, dy], results[0]):
+            np.testing.assert_array_equal(np.ma.getmaskarray(d), np.ma.getmaskarray(d0))
+            np.testing.assert_array_equal(d.compressed(), d0.compressed())
+
+
+@pytest.mark.parametrize("nb_block_pts", [1, 7, 30, 10000])
+def test_apply_stencil_does_not_depend_on_block_size(nb_block_pts):
+    from SurfaceTopography.Uniform.Derivative import _apply_stencil
+    rng = np.random.default_rng(3)
+    heights = rng.random((9, 14))
+    undefined = rng.random((9, 14)) < 0.1
+    terms = {(0, 1): 0.3, (-2, 0): -1.0, (5, -3): 0.7}
+    region = (slice(1, 8), slice(None))
+    expected = _apply_stencil(np.where(undefined, np.nan, heights), terms, region, nb_block_pts=10 ** 6)
+    np.testing.assert_allclose(_apply_stencil(heights, terms, region, undefined=undefined, nb_block_pts=nb_block_pts),
+                               expected, rtol=1e-14)
+
+
+@pytest.mark.parametrize("scale_factor", [2 ** -55, 1e-8, 0.3, 1.5, 7])
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_derivatives_of_constant_heights_vanish(scale_factor, n):
+    # Also for heights that are large compared to the step of the derivative
+    t = UniformLineScan(np.full(16, 1e6), 16.0, periodic=True)
+    np.testing.assert_array_equal(t.derivative(n, scale_factor=scale_factor), 0)
+    t = Topography(np.full((8, 9), 1e6), (8.0, 9.0), periodic=True)
+    for d in t.derivative(n, scale_factor=scale_factor):
+        np.testing.assert_array_equal(d, 0)
+
+
+@pytest.mark.parametrize("scale_factor", [2 ** -55, 1e-8, 0.3, 0.5])
+@pytest.mark.parametrize("operator", [Derivative.first_1d, Derivative.first_central_1d])
+def test_slope_of_ramp_at_small_scale_factors(scale_factor, operator):
+    # The interpolation weights differ from one and zero by less than the
+    # rounding error of one
+    t = UniformLineScan(1e3 + np.arange(16.0), 16.0)
+    np.testing.assert_allclose(t.derivative(1, scale_factor=scale_factor, operator=operator), 1, rtol=1e-12)
+    t = Topography(1e3 + np.arange(8.0).reshape(-1, 1) + 2 * np.arange(9.0).reshape(1, -1), (8.0, 9.0))
+    dx, dy = t.derivative(1, scale_factor=scale_factor)
+    np.testing.assert_allclose(dx, 1, rtol=1e-12)
+    np.testing.assert_allclose(dy, 2, rtol=1e-12)
+
+
+def test_height_whose_weights_cancel_does_not_mask_derivative():
+    # Central difference at half the grid spacing: the weights of the central
+    # height cancel
+    h = np.ma.masked_array(np.arange(9.0) ** 2, mask=np.arange(9) == 4)
+    d = UniformLineScan(h, 9.0).derivative(1, scale_factor=0.5, operator=Derivative.first_central_1d)
+    # ...and only the derivatives at its two neighbors are undefined
+    np.testing.assert_array_equal(np.ma.getmaskarray(d), [False, False, True, False, True, False, False])
+    np.testing.assert_allclose(d.compressed(), [2, 4, 8, 12, 14])
+
+
+def test_finite_derivatives_whose_sum_overflows_are_not_masked():
+    d = UniformLineScan(np.array([-1e308, 0, 1e308]), 3.0).derivative(1)
+    assert not isinstance(d, np.ma.MaskedArray)
+    np.testing.assert_allclose(d, [1e308, 1e308])
+
+
+def test_operator_of_wrong_dimension_is_rejected():
+    t = UniformLineScan(np.arange(8.0), 8.0)
+    with pytest.raises(ValueError):
+        t.derivative(1, operator=Derivative.first_2d_x)
+
+
+def test_undefined_point_does_not_wrap_in_nonperiodic_line_scan():
+    h = np.ma.masked_array(np.arange(7.0) ** 2, mask=[True] + [False] * 6)
+    d = UniformLineScan(h, 7.0).derivative(1)
+    np.testing.assert_array_equal(np.ma.getmaskarray(d), [True] + [False] * 5)
+    np.testing.assert_allclose(d[1:], [3, 5, 7, 9, 11])
