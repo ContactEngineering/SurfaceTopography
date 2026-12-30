@@ -367,12 +367,12 @@ def _periodic_ranges(start, stop, nb_grid_pts):
         position += length
 
 
-def _apply_stencil(heights, terms, region, reference=None, nb_block_pts=2 ** 17):
+def _apply_stencil(heights, terms, region, reference=None, undefined=None, nb_block_pts=2 ** 17):
     """
     Weighted sum of periodically shifted copies of the heights.
 
-    The sum is computed block by block (along the first dimension), so that
-    the result is the only array of the size of the heights that is allocated.
+    The sum is computed block by block (in all dimensions), so that the
+    result is the only array of the size of the heights that is allocated.
 
     Parameters
     ----------
@@ -387,6 +387,9 @@ def _apply_stencil(heights, terms, region, reference=None, nb_block_pts=2 ** 17)
         they are summed. For weights that add up to zero, this yields the same
         sum without the rounding error of the absolute heights, and exactly
         zero for constant heights. (Default: None)
+    undefined : np.ndarray of bool, optional
+        Grid points whose height is undefined. The sum is NaN wherever one of
+        these heights enters. (Default: None)
     nb_block_pts : int, optional
         Approximate number of grid points in a block. (Default: 2**17)
 
@@ -399,14 +402,20 @@ def _apply_stencil(heights, terms, region, reference=None, nb_block_pts=2 ** 17)
     result = np.zeros([len(r) for r in ranges])
     if result.size == 0:
         return result
-    nb_rows = max(1, nb_block_pts // int(np.prod(result.shape[1:])))
-    scratch = np.empty((min(nb_rows, len(result)),) + result.shape[1:])
-    reference_heights = None if reference is None else np.empty_like(scratch)
-    for row in range(0, len(result), nb_rows):
-        block = result[row:row + nb_rows]
+    # Shape of the blocks: as many points of the last dimension as fit, then
+    # of the one before
+    block_shape = []
+    nb_remaining_pts = nb_block_pts
+    for n in reversed(result.shape):
+        block_shape.insert(0, max(1, min(n, nb_remaining_pts)))
+        nb_remaining_pts //= block_shape[0]
+    scratch = np.empty(block_shape)
+    reference_heights = None if reference is None else np.empty(block_shape)
+    undefined_sum = None if undefined is None else np.empty(block_shape, dtype=bool)
+    for corner in itertools.product(*(range(0, n, b) for n, b in zip(result.shape, block_shape))):
+        block = result[tuple(slice(c, c + b) for c, b in zip(corner, block_shape))]
         # Grid indices of the points in this block
-        bounds = [(ranges[0].start + row, ranges[0].start + row + len(block))]
-        bounds += [(r.start, r.stop) for r in ranges[1:]]
+        bounds = [(r.start + c, r.start + c + n) for r, c, n in zip(ranges, corner, block.shape)]
 
         def shifted(offset):
             """Slices into the block and into the heights displaced by `offset`"""
@@ -415,9 +424,13 @@ def _apply_stencil(heights, terms, region, reference=None, nb_block_pts=2 ** 17)
             for piece in itertools.product(*pieces):
                 yield tuple(t for t, _ in piece), tuple(g for _, g in piece)
 
+        if undefined is not None:
+            undefined_sum[...] = False
         if reference is not None:
             for target, source in shifted(reference):
                 reference_heights[target] = heights[source]
+                if undefined is not None:
+                    undefined_sum[target] |= undefined[source]
         for offset, weight in terms.items():
             for target, source in shifted(offset):
                 if reference is None:
@@ -426,6 +439,10 @@ def _apply_stencil(heights, terms, region, reference=None, nb_block_pts=2 ** 17)
                     np.subtract(heights[source], reference_heights[target], out=scratch[target])
                     scratch[target] *= weight
                 block[target] += scratch[target]
+                if undefined is not None:
+                    undefined_sum[target] |= undefined[source]
+        if undefined is not None:
+            block[undefined_sum[tuple(slice(0, n) for n in block.shape)]] = np.nan
     return result
 
 
@@ -537,11 +554,14 @@ def derivative(
     pixel_size = np.array(self.pixel_size)
 
     if interpolation in ("linear", "disable"):
-        # Undefined data points become NaN, which propagates to all derivatives that involve them
+        # Derivatives that involve an undefined data point become NaN. The heights are not copied for this;
+        # the values stored at undefined points are overwritten in the result.
         heights = self.heights()
+        undefined = None
         if np.ma.isMaskedArray(heights):
-            # NaN needs floating-point heights
-            heights = np.ma.filled(heights.astype(np.result_type(heights.dtype, float), copy=False), np.nan)
+            if np.ma.is_masked(heights):
+                undefined = np.ma.getmaskarray(heights)
+            heights = np.ma.getdata(heights)
     elif interpolation == "fourier":
         # Return FFT object (this will only be initialized once and reused in subsequent calls)
         fft = self.make_fft()
@@ -671,7 +691,9 @@ def derivative(
                     # largest weight, so that the rounding error does not scale with the absolute heights
                     reference = max(terms, key=lambda offset: abs(terms[offset]))
                     del terms[reference]
-                _der = _apply_stencil(heights, terms, region, reference)
+                with np.errstate(invalid="ignore", over="ignore"):
+                    # (The values stored at undefined points are arbitrary)
+                    _der = _apply_stencil(heights, terms, region, reference, undefined)
 
             # We need to divide by the grid spacing to make this a
             # derivative. The grid spacing is that of the direction the

@@ -593,6 +593,62 @@ def test_memory_of_derivative():
         assert peak < 2.6 * t.heights().nbytes
 
 
+def _traced_peak(function):
+    tracemalloc.start()
+    try:
+        function()
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.mark.parametrize("shape", [(1, 400000), (400000, 1), (3, 150000)])
+def test_memory_of_derivative_of_map_with_large_aspect_ratio(shape):
+    # Blocks are bounded in both directions
+    t = Topography(np.random.default_rng(1).random(shape), (1.0, 1.0), periodic=True)
+    peak = _traced_peak(lambda: t.derivative(1, scale_factor=1.5))
+    assert peak < 2.9 * t.heights().nbytes
+
+
+def test_memory_of_derivative_with_undefined_data():
+    # The heights are not copied to mark undefined points
+    h = np.ma.masked_array(np.random.default_rng(1).random((600, 700)))
+    h[13, 17] = np.ma.masked
+    t = Topography(h, (1.0, 1.0), periodic=True)
+    t.heights()
+    peak = _traced_peak(lambda: t.derivative(1, scale_factor=1.5))
+    assert peak < 2.9 * h.data.nbytes
+    dx, dy = t.derivative(1)
+    assert np.ma.getmaskarray(dx).sum() == 2 and np.ma.getmaskarray(dy).sum() == 2
+
+
+def test_values_stored_at_undefined_points_do_not_matter():
+    rng = np.random.default_rng(2)
+    data = rng.random((12, 11))
+    mask = rng.random((12, 11)) < 0.1
+    results = []
+    for fill in [0.0, np.inf, 1e300]:
+        t = Topography(np.ma.masked_array(np.where(mask, fill, data), mask=mask), (1.0, 1.0))
+        results += [t.derivative(2, scale_factor=1.3)]
+    for dx, dy in results[1:]:
+        for d, d0 in zip([dx, dy], results[0]):
+            np.testing.assert_array_equal(np.ma.getmaskarray(d), np.ma.getmaskarray(d0))
+            np.testing.assert_array_equal(d.compressed(), d0.compressed())
+
+
+@pytest.mark.parametrize("nb_block_pts", [1, 7, 30, 10000])
+def test_apply_stencil_does_not_depend_on_block_size(nb_block_pts):
+    from SurfaceTopography.Uniform.Derivative import _apply_stencil
+    rng = np.random.default_rng(3)
+    heights = rng.random((9, 14))
+    undefined = rng.random((9, 14)) < 0.1
+    terms = {(0, 1): 0.3, (-2, 0): -1.0, (5, -3): 0.7}
+    region = (slice(1, 8), slice(None))
+    expected = _apply_stencil(np.where(undefined, np.nan, heights), terms, region, nb_block_pts=10 ** 6)
+    np.testing.assert_allclose(_apply_stencil(heights, terms, region, undefined=undefined, nb_block_pts=nb_block_pts),
+                               expected, rtol=1e-14)
+
+
 @pytest.mark.parametrize("scale_factor", [2 ** -55, 1e-8, 0.3, 1.5, 7])
 @pytest.mark.parametrize("n", [1, 2, 3])
 def test_derivatives_of_constant_heights_vanish(scale_factor, n):
