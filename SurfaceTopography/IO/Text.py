@@ -492,7 +492,13 @@ When writing your own ASCII files, we recommend to prepend the header with a
                     "This file has just two rows or two columns and is more "
                     "likely a line scan than a map."
                 )
-            if nx == 3 and not explicit_map and _are_point_coordinates(data[0], data[1]):
+            # A header that describes the grid along x says it is a map, too
+            explicit_grid = (
+                explicit_map
+                or nb_grid_pts_x is not None
+                or metadata.get("physical_size_x") is not None
+            )
+            if nx == 3 and not explicit_grid and _are_point_coordinates(data[0], data[1]):
                 raise CorruptFile(
                     "This file has three columns of which the first two look "
                     "like the x- and y-coordinates of points, not like heights. "

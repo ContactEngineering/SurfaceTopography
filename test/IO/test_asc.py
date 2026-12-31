@@ -462,6 +462,10 @@ def test_maps_of_three_columns_are_still_read(tmp_path):
     fn = str(tmp_path / "header.txt")
     np.savetxt(fn, _hexagonal_points(), fmt="%.10g", header="Height: 10 nm", comments="# ")
     assert AscReader(fn).channels[0].nb_grid_pts == (3, 240)
+    # ... or one that gives the number of points along x only
+    fn = str(tmp_path / "header_x.txt")
+    np.savetxt(fn, _hexagonal_points(), fmt="%.10g", header="x-pixels = 3", comments="# ")
+    assert AscReader(fn).channels[0].nb_grid_pts == (3, 240)
     # Undefined values are heights, not coordinates: here one row of
     # `0 1 2` and nineteen of `nan 1 2`
     fn = str(tmp_path / "undefined.txt")
