@@ -100,6 +100,27 @@ def to_str(x):
     return str(x)
 
 
+def _are_point_coordinates(x, y):
+    """
+    Whether two columns of a three-column file look like the coordinates of
+    points rather than like heights: every pair (x, y) occurs once, while each
+    coordinate takes few values, as the points of a lattice do (rows of points
+    share their y, columns their x). Heights of a real surface hardly repeat.
+
+    A file of points on a regular grid is read by the reader for x,y,z
+    coordinates. The points of a file that gets here are on another lattice
+    (hexagonal, say), and reading its columns as a map of three points width
+    is wrong for sure.
+    """
+    n = len(x)
+    if n < 16:
+        return False
+    nx, ny = len(np.unique(x)), len(np.unique(y))
+    if nx > n // 2 or ny > n // 2:
+        return False
+    return len(np.unique(np.stack([x, y]), axis=1).T) == n
+
+
 class AscReader(ReaderBase):
     _format = "asc"
     _mime_types = ["text/plain"]
@@ -466,6 +487,13 @@ When writing your own ASCII files, we recommend to prepend the header with a
                 raise CorruptFile(
                     "This file has just two rows or two columns and is more "
                     "likely a line scan than a map."
+                )
+            if nx == 3 and not explicit_map and _are_point_coordinates(data[0], data[1]):
+                raise CorruptFile(
+                    "This file has three columns of which the first two look "
+                    "like the x- and y-coordinates of points, not like heights. "
+                    "Such data is read as x,y,z coordinates, which need to lie "
+                    "on a regular grid."
                 )
             if nb_grid_pts_y is not None and nb_grid_pts_y != ny:
                 raise CorruptFile(
