@@ -521,3 +521,22 @@ def test_container_sdsp_ignores_tip_radius_when_not_reliable(file_format_example
     assert np.sum(np.isfinite(np.ma.filled(s_reliable, np.nan))) < np.sum(
         np.isfinite(np.ma.filled(s, np.nan))
     )
+
+
+@pytest.mark.parametrize('parameters', [
+    {'tip_radius': {'value': '15'}},
+    {'resolution': {'value': '2.23'}},
+    {'resolution': {'value': 2.23, 'unit': ''}},
+])
+def test_instrument_parameter_without_value_or_unit_gives_no_cutoff(parameters):
+    """A value without a unit (or the reverse) used to be a KeyError"""
+    t = Topography(np.random.default_rng(1).random((16, 16)), (1., 1.), unit='um',
+                   info={'instrument': {'parameters': parameters}})
+    assert t.short_reliability_cutoff() is None
+    assert t.short_reliability_cutoff(0.3) == 0.3
+
+
+def test_instrument_parameter_given_as_text_gives_a_cutoff():
+    t = Topography(np.random.default_rng(1).random((16, 16)), (1., 1.), unit='um',
+                   info={'instrument': {'parameters': {'resolution': {'value': '200', 'unit': 'nm'}}}})
+    assert t.short_reliability_cutoff() == pytest.approx(0.2)
