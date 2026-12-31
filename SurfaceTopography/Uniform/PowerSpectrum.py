@@ -337,6 +337,10 @@ def power_spectrum_from_profile(self, window=None, reliable=True, resampling_met
         # carries the (uninteresting) mean of the topography. Using q[1]
         # here would discard the fundamental mode when q = 0 has already
         # been stripped.
+        if not np.any(q > 0):
+            # Up to three points along x: the only wavevector is q = 0
+            raise NoReliableDataError(
+                f'The power spectrum along x needs at least four points; there are {nx}.')
         q, _, C, _ = resample(q, C_all, min_value=np.min(q[q > 0]), max_value=short_cutoff, collocation=collocation,
                               nb_points=nb_points, nb_points_per_decade=nb_points_per_decade, method=resampling_method)
         return q, C
