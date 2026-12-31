@@ -507,7 +507,8 @@ def test_profile_psd_of_a_map_with_too_few_points_along_x(nx):
             t.detrend('center').power_spectrum_from_profile()
     # Along y there are enough of them
     q, C = t.transpose().power_spectrum_from_profile(window=None)
-    assert len(q) > 0 and np.all(np.isfinite(C[np.isfinite(C)]))
+    populated = np.ma.masked_invalid(C).compressed()
+    assert len(q) > 0 and len(populated) > 0 and np.all(populated > 0)
     # Four points have one wavevector other than q = 0
     t = Topography(rng.standard_normal((4, 64)), (4.0, 64.0), unit='nm')
     q, C = t.power_spectrum_from_profile(window=None, reliable=False)
