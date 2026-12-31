@@ -462,6 +462,13 @@ def test_maps_of_three_columns_are_still_read(tmp_path):
     fn = str(tmp_path / "header.txt")
     np.savetxt(fn, _hexagonal_points(), fmt="%.10g", header="Height: 10 nm", comments="# ")
     assert AscReader(fn).channels[0].nb_grid_pts == (3, 240)
+    # Undefined values are heights, not coordinates: here one row of
+    # `0 1 2` and nineteen of `nan 1 2`
+    fn = str(tmp_path / "undefined.txt")
+    data = np.tile([np.nan, 1.0, 2.0], (20, 1))
+    data[0, 0] = 0.0
+    np.savetxt(fn, data)
+    assert AscReader(fn).channels[0].nb_grid_pts == (3, 20)
     # Too few points to tell
     fn = str(tmp_path / "small.txt")
     np.savetxt(fn, _hexagonal_points(3, 4), fmt="%.10g")

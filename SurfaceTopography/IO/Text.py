@@ -115,6 +115,10 @@ def _are_point_coordinates(x, y):
     n = len(x)
     if n < 16:
         return False
+    x, y = (np.ma.filled(np.ma.asarray(v, dtype=float), np.nan) for v in (x, y))
+    if not (np.all(np.isfinite(x)) and np.all(np.isfinite(y))):
+        # Coordinates are numbers; undefined values are heights of a map
+        return False
     nx, ny = len(np.unique(x)), len(np.unique(y))
     if nx > n // 2 or ny > n // 2:
         return False
