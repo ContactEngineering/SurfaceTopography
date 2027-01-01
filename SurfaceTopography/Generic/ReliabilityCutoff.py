@@ -30,6 +30,21 @@ from ..HeightContainer import NonuniformLineScanInterface, UniformTopographyInte
 from ..Support.UnitConversion import get_unit_conversion_factor
 
 
+def _length(parameter, unit):
+    """
+    The length an instrument parameter (a dictionary with `value` and `unit`)
+    gives, in `unit`. None if it gives none: a value without a unit, as left
+    behind by a form that was filled in half, or no value, says nothing.
+    """
+    try:
+        value, parameter_unit = parameter.get('value'), parameter.get('unit')
+    except AttributeError:
+        return None
+    if value is None or value == '' or not parameter_unit or unit is None:
+        return None
+    return float(value) * get_unit_conversion_factor(parameter_unit, unit)
+
+
 def short_reliability_cutoff(self, other_cutoff=None):
     """
     Determine down to which distance scale the data is reliable, i.e. below
@@ -68,16 +83,16 @@ def short_reliability_cutoff(self, other_cutoff=None):
             parameters = instrument['parameters']
             if 'tip_radius' in parameters:
                 # We are carrying out a scanning probe analysis, get tip radius in correct units
-                tip_radius = parameters['tip_radius']
-                r = float(tip_radius['value']) * get_unit_conversion_factor(tip_radius['unit'], self.unit)
+                r = _length(parameters['tip_radius'], self.unit)
+                if r is None:
+                    return other_cutoff
                 scanning_probe_cutoff = self.scanning_probe_reliability_cutoff(r)
                 return scanning_probe_cutoff if other_cutoff is None else \
                     other_cutoff if scanning_probe_cutoff is None else \
                     max(scanning_probe_cutoff, other_cutoff)
             elif 'resolution' in parameters:
                 # This topography just has a lateral resolution specified
-                resolution = parameters['resolution']
-                cutoff = float(resolution['value']) * get_unit_conversion_factor(resolution['unit'], self.unit)
+                cutoff = _length(parameters['resolution'], self.unit)
                 return cutoff if other_cutoff is None else \
                     other_cutoff if cutoff is None else \
                     max(cutoff, other_cutoff)
