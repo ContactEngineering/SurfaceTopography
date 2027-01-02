@@ -521,3 +521,20 @@ def test_header_lines_with_commas_are_not_data(tmp_path):
     t = AscReader(fn).topography()
     assert t.nb_grid_pts == (4, 3)
     np.testing.assert_allclose(t.physical_sizes, (4, 3))
+
+
+def test_comma_separated_profile_table_is_not_a_map(tmp_path):
+    # Lateral position and height, each line ending with two commas
+    rows = "".join(f"{0.5 * i},{np.sin(i):.6f},,\n" for i in range(40))
+    fn = _write(tmp_path, "Data\nLateral,Total Profile,,\n" + rows)
+    with pytest.raises(CorruptFile, match="line scan"):
+        AscReader(fn)
+
+
+def test_comma_separated_table_of_three_columns_is_not_a_map(tmp_path):
+    # Scattered points: x, y, z
+    rng = np.random.default_rng(1)
+    rows = "".join("{:.4f},{:.4f},{:.4f}\n".format(*r) for r in rng.random((40, 3)))
+    fn = _write(tmp_path, rows)
+    with pytest.raises(CorruptFile, match="three columns"):
+        AscReader(fn)

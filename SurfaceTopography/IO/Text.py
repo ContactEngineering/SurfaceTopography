@@ -393,7 +393,11 @@ When writing your own ASCII files, we recommend to prepend the header with a
             values = values[:-1]
         if all(val == "" for val in values):
             raise ValueError("Line contains no values.")
-        return [np.nan if val == "" else self.to_float(val) for val in values]
+        values = [np.nan if val == "" else self.to_float(val) for val in values]
+        # Tables of other data are far more common in this format than in
+        # whitespace-separated files; `_process_channel` is stricter for it
+        self._metadata["comma_separated"] = True
+        return values
 
     def parse_metadata(self, line):
         for reg, funs, keys in self._metadata_regex:
@@ -481,6 +485,12 @@ When writing your own ASCII files, we recommend to prepend the header with a
                 "values; the file is probably truncated."
             )
         data = np.array(data).T
+        comma_separated = metadata.get("comma_separated", False)
+        if comma_separated:
+            # Columns at the end that are empty in every row come from
+            # several commas ending each line; they are not data
+            while data.shape[0] > 1 and np.all(np.isnan(data[-1])):
+                data = data[:-1]
         dim = 2
         if data.shape[0] == 1:
             dim = 1
@@ -517,6 +527,12 @@ When writing your own ASCII files, we recommend to prepend the header with a
                 or nb_grid_pts_x is not None
                 or metadata.get("physical_size_x") is not None
             )
+            if comma_separated and nx == 3 and ny >= 16 and not explicit_grid:
+                raise CorruptFile(
+                    "This comma-separated file has three columns and is more "
+                    "likely a table of coordinates or other values than a "
+                    "matrix of heights."
+                )
             if nx == 3 and not explicit_grid and _are_point_coordinates(data[0], data[1]):
                 raise CorruptFile(
                     "This file has three columns of which the first two look "
