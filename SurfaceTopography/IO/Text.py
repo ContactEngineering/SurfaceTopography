@@ -148,6 +148,9 @@ will be interpreted as a topography stored in a coordinate format (the three
 columns contain the x, y and z coordinates of the same points). The smallest
 topography that can be provided in this format is therefore 4 x 1.
 
+Values are separated by whitespace or by commas (CSV). In a comma-separated
+file, an empty field is an undefined point.
+
 When writing your own ASCII files, we recommend to prepend the header with a
 '#'. The following file is an example that contains 4 x 3 data points:
 ```
@@ -374,7 +377,27 @@ When writing your own ASCII files, we recommend to prepend the header with a
         return float(s)
 
     def parse_data(self, line):
+        if "," in line:
+            return self.parse_comma_separated_data(line)
         return [self.to_float(val) for val in line.split()]
+
+    def parse_comma_separated_data(self, line):
+        """
+        Interpret a line as comma-separated values (CSV). An empty field is
+        an undefined point. Raises `ValueError`, like `float`, if a field
+        is not a number; the line is then searched for metadata.
+        """
+        values = [val.strip() for val in line.split(",")]
+        if values[-1] == "":
+            # The comma that ends the line does not start another field
+            values = values[:-1]
+        if all(val == "" for val in values):
+            raise ValueError("Line contains no values.")
+        values = [np.nan if val == "" else self.to_float(val) for val in values]
+        # Tables of other data are far more common in this format than in
+        # whitespace-separated files; `_process_channel` is stricter for it
+        self._metadata["comma_separated"] = True
+        return values
 
     def parse_metadata(self, line):
         for reg, funs, keys in self._metadata_regex:
@@ -462,6 +485,12 @@ When writing your own ASCII files, we recommend to prepend the header with a
                 "values; the file is probably truncated."
             )
         data = np.array(data).T
+        comma_separated = metadata.get("comma_separated", False)
+        if comma_separated:
+            # Columns at the end that are empty in every row come from
+            # several commas ending each line; they are not data
+            while data.shape[0] > 1 and np.all(np.isnan(data[-1])):
+                data = data[:-1]
         dim = 2
         if data.shape[0] == 1:
             dim = 1
@@ -498,6 +527,12 @@ When writing your own ASCII files, we recommend to prepend the header with a
                 or nb_grid_pts_x is not None
                 or metadata.get("physical_size_x") is not None
             )
+            if comma_separated and nx == 3 and ny >= 16 and not explicit_grid:
+                raise CorruptFile(
+                    "This comma-separated file has three columns and is more "
+                    "likely a table of coordinates or other values than a "
+                    "matrix of heights."
+                )
             if nx == 3 and not explicit_grid and _are_point_coordinates(data[0], data[1]):
                 raise CorruptFile(
                     "This file has three columns of which the first two look "
