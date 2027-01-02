@@ -148,6 +148,9 @@ will be interpreted as a topography stored in a coordinate format (the three
 columns contain the x, y and z coordinates of the same points). The smallest
 topography that can be provided in this format is therefore 4 x 1.
 
+Values are separated by whitespace or by commas (CSV). In a comma-separated
+file, an empty field is an undefined point.
+
 When writing your own ASCII files, we recommend to prepend the header with a
 '#'. The following file is an example that contains 4 x 3 data points:
 ```
@@ -374,7 +377,23 @@ When writing your own ASCII files, we recommend to prepend the header with a
         return float(s)
 
     def parse_data(self, line):
+        if "," in line:
+            return self.parse_comma_separated_data(line)
         return [self.to_float(val) for val in line.split()]
+
+    def parse_comma_separated_data(self, line):
+        """
+        Interpret a line as comma-separated values (CSV). An empty field is
+        an undefined point. Raises `ValueError`, like `float`, if a field
+        is not a number; the line is then searched for metadata.
+        """
+        values = [val.strip() for val in line.split(",")]
+        if values[-1] == "":
+            # The comma that ends the line does not start another field
+            values = values[:-1]
+        if all(val == "" for val in values):
+            raise ValueError("Line contains no values.")
+        return [np.nan if val == "" else self.to_float(val) for val in values]
 
     def parse_metadata(self, line):
         for reg, funs, keys in self._metadata_regex:

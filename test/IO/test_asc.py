@@ -477,3 +477,47 @@ def test_maps_of_three_columns_are_still_read(tmp_path):
     fn = str(tmp_path / "small.txt")
     np.savetxt(fn, _hexagonal_points(3, 4), fmt="%.10g")
     assert AscReader(fn).channels[0].nb_grid_pts == (3, 12)
+
+
+def test_comma_separated_matrix(tmp_path):
+    fn = _write(tmp_path, "1.0,2.0,3.0,4.0\n5.0,6.0,7.0,8.0\n9.0,10.0,11.0,12.0\n")
+    t = AscReader(fn).topography(physical_sizes=(4, 3), unit="um")
+    assert t.nb_grid_pts == (4, 3)
+    assert not t.has_undefined_data
+    np.testing.assert_allclose(t.heights(), np.arange(1, 13).reshape(3, 4).T)
+
+
+def test_comma_separated_matrix_through_open_topography(tmp_path):
+    fn = _write(tmp_path, "1,2,3,4\r\n5,6,7,8\r\n9,10,11,12\r\n", name="file.csv")
+    r = open_topography(fn)
+    assert r.format() == "asc"
+    assert r.channels[0].nb_grid_pts == (4, 3)
+
+
+def test_comma_separated_matrix_with_empty_fields(tmp_path):
+    # Every line ends with a comma; an empty field is an undefined point
+    fn = _write(
+        tmp_path, "# Value units: nm\n1, 2, 3, 4,\n5,,7,8,\n,10,11,12,\n9,8,7,,\n"
+    )
+    t = AscReader(fn).topography(physical_sizes=(4, 4))
+    assert t.nb_grid_pts == (4, 4)
+    assert t.unit == "nm"
+    assert t.has_undefined_data
+    h = np.ma.filled(t.heights(), np.nan)
+    expected = np.array(
+        [[1, 2, 3, 4], [5, np.nan, 7, 8], [np.nan, 10, 11, 12], [9, 8, 7, np.nan]]
+    ).T
+    np.testing.assert_array_equal(np.isnan(h), np.isnan(expected))
+    np.testing.assert_allclose(h[~np.isnan(h)], expected[~np.isnan(expected)])
+
+
+def test_header_lines_with_commas_are_not_data(tmp_path):
+    fn = _write(
+        tmp_path,
+        "Measured 2024,01,05 by A, B\n"
+        ",,,\n"
+        "# Width: 4 µm\n# Height: 3 µm\n# Value units: µm\n" + _matrix_4x3,
+    )
+    t = AscReader(fn).topography()
+    assert t.nb_grid_pts == (4, 3)
+    np.testing.assert_allclose(t.physical_sizes, (4, 3))
