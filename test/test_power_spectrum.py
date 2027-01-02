@@ -43,6 +43,7 @@ from SurfaceTopography import (
     read_container,
     read_topography,
 )
+from SurfaceTopography.Exceptions import NoReliableDataError
 from SurfaceTopography.Generation import fourier_synthesis
 from SurfaceTopography.Nonuniform.PowerSpectrum import dsinc, sinc
 
@@ -491,3 +492,31 @@ def test_area_psd_reliability_cutoff_does_not_exceed_nyquist(resolution):
     if resolution < 1 / 64:
         np.testing.assert_allclose(q_reliable, q_all)
         np.testing.assert_allclose(C_reliable, C_all)
+
+
+@pytest.mark.parametrize('nx', [1, 2, 3])
+def test_profile_psd_of_a_map_with_too_few_points_along_x(nx):
+    """Up to three points along x leave q = 0 as the only wavevector: this is
+    an analysis that cannot be performed, not an index error"""
+    rng = np.random.default_rng(1)
+    t = Topography(rng.standard_normal((nx, 64)), (1.0 * nx, 64.0), unit='nm')
+    with pytest.raises(NoReliableDataError, match=f'at least four points; there are {nx}'):
+        t.power_spectrum_from_profile(window=None)
+    if nx > 1:
+        with pytest.raises(NoReliableDataError, match='at least four points'):
+            t.detrend('center').power_spectrum_from_profile()
+    # Along y there are enough of them
+    q, C = t.transpose().power_spectrum_from_profile(window=None)
+    populated = np.ma.masked_invalid(C).compressed()
+    assert len(q) > 0 and len(populated) > 0 and np.all(populated > 0)
+    # Four points have one wavevector other than q = 0
+    t = Topography(rng.standard_normal((4, 64)), (4.0, 64.0), unit='nm')
+    q, C = t.power_spectrum_from_profile(window=None, reliable=False)
+    assert len(q) >= 1
+
+
+@pytest.mark.parametrize('nx', [2, 3])
+def test_profile_psd_of_a_line_scan_with_too_few_points(nx):
+    t = UniformLineScan(np.arange(nx, dtype=float) ** 2, 1.0 * nx, unit='nm')
+    with pytest.raises(NoReliableDataError, match='at least four points'):
+        t.power_spectrum_from_profile(window=None)
