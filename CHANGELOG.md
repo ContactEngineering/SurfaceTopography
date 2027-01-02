@@ -18,6 +18,16 @@ Change log for SurfaceTopography
 
 <!-- towncrier release notes start -->
 
+v1.33.1 (02Jan27)
+-----------------
+
+- BUG: The plain text reader no longer reads a three-column file of x,y,z points that are
+  not on a regular grid as a map of three points width
+- BUG: The power spectrum of profiles with fewer than four points along x is refused as an
+  analysis that cannot be performed, instead of failing with an index error
+- BUG: The short reliability cutoff ignores an instrument's tip radius or resolution that
+  has a value but no unit, instead of failing
+
 v1.33.0 (30Dec26)
 -----------------
 
