@@ -422,3 +422,58 @@ def test_wyko_real_units_flag(tmp_path, real_units):
     assert t.has_undefined_data
     expected = np.arange(1, 13).reshape(4, 3).T * (1 if real_units else 632.8 / 2)
     np.testing.assert_allclose(t.heights()[0], expected[0])
+
+
+def _hexagonal_points(nb_rows=12, nb_per_row=20):
+    """x, y, z of points on a hexagonal lattice: every other row is shifted by
+    half a spacing, so the points are on no regular grid"""
+    rng = np.random.default_rng(3)
+    rows = []
+    for j in range(nb_rows):
+        for i in range(nb_per_row):
+            rows.append((1.55 + i + 0.5 * (j % 2), 1.55 + j * np.sqrt(3) / 2, 5 + rng.random()))
+    return np.array(rows)
+
+
+def test_points_that_are_not_on_a_grid_are_no_map_of_three_columns(tmp_path):
+    """The reader for x,y,z coordinates refuses points that are not on a
+    regular grid. The file must then not be read as a map that is three
+    points wide, with the coordinates as heights."""
+    fn = str(tmp_path / "hexagonal.txt")
+    np.savetxt(fn, _hexagonal_points(), fmt="%.10g")
+    with pytest.raises(CorruptFile, match="x- and y-coordinates of points"):
+        AscReader(fn)
+    with pytest.raises(Exception) as exc_info:
+        open_topography(fn)
+    assert "regular grid" in str(exc_info.value)
+
+
+def test_maps_of_three_columns_are_still_read(tmp_path):
+    rng = np.random.default_rng(4)
+    # Heights: they do not repeat
+    fn = str(tmp_path / "heights.txt")
+    np.savetxt(fn, rng.standard_normal((200, 3)))
+    assert AscReader(fn).channels[0].nb_grid_pts == (3, 200)
+    # A coarse (quantized) map, where values repeat but pairs do, too
+    fn = str(tmp_path / "quantized.txt")
+    np.savetxt(fn, rng.integers(0, 4, size=(200, 3)), fmt="%d")
+    assert AscReader(fn).channels[0].nb_grid_pts == (3, 200)
+    # A header that says it is a map
+    fn = str(tmp_path / "header.txt")
+    np.savetxt(fn, _hexagonal_points(), fmt="%.10g", header="Height: 10 nm", comments="# ")
+    assert AscReader(fn).channels[0].nb_grid_pts == (3, 240)
+    # ... or one that gives the number of points along x only
+    fn = str(tmp_path / "header_x.txt")
+    np.savetxt(fn, _hexagonal_points(), fmt="%.10g", header="x-pixels = 3", comments="# ")
+    assert AscReader(fn).channels[0].nb_grid_pts == (3, 240)
+    # Undefined values are heights, not coordinates: here one row of
+    # `0 1 2` and nineteen of `nan 1 2`
+    fn = str(tmp_path / "undefined.txt")
+    data = np.tile([np.nan, 1.0, 2.0], (20, 1))
+    data[0, 0] = 0.0
+    np.savetxt(fn, data)
+    assert AscReader(fn).channels[0].nb_grid_pts == (3, 20)
+    # Too few points to tell
+    fn = str(tmp_path / "small.txt")
+    np.savetxt(fn, _hexagonal_points(3, 4), fmt="%.10g")
+    assert AscReader(fn).channels[0].nb_grid_pts == (3, 12)
