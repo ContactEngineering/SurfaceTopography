@@ -477,3 +477,40 @@ def test_maps_of_three_columns_are_still_read(tmp_path):
     fn = str(tmp_path / "small.txt")
     np.savetxt(fn, _hexagonal_points(3, 4), fmt="%.10g")
     assert AscReader(fn).channels[0].nb_grid_pts == (3, 12)
+
+
+def test_decimal_comma(tmp_path):
+    # Values without decimals are mixed in: `1` rather than `1,0`
+    fn = _write(tmp_path, "0,1\t0,25\t1\t-1,5e-1\n5,5\t6\t7,0\t8\n9\t10\t11\t12,125\n")
+    t = AscReader(fn).topography(physical_sizes=(4, 3), unit="um")
+    assert t.nb_grid_pts == (4, 3)
+    expected = np.array(
+        [[0.1, 0.25, 1, -0.15], [5.5, 6, 7, 8], [9, 10, 11, 12.125]]
+    ).T
+    np.testing.assert_allclose(t.heights(), expected)
+
+
+def test_decimal_comma_with_points_header(tmp_path):
+    fn = _write(
+        tmp_path,
+        "X: 4 points, dX = 0,5 mkm\r\n"
+        "Y: 3 points, dY = 0,25 mkm\r\n"
+        "Data [mkm]:\r\n"
+        "0,1\t0,2\t0,3\t0,4\r\n"
+        "0,5\t0,6\t0,7\t0,8\r\n"
+        "0,9\t1\t1,1\t1,2\r\n",
+    )
+    r = open_topography(fn)
+    assert r.format() == "asc"
+    t = r.topography()
+    assert t.nb_grid_pts == (4, 3)
+    assert t.unit == "µm"
+    np.testing.assert_allclose(t.physical_sizes, (2.0, 0.75))
+    np.testing.assert_allclose(t.heights(), (np.arange(1, 13) / 10).reshape(3, 4).T)
+
+
+def test_decimal_points_and_commas_are_not_mixed(tmp_path):
+    # A line with both is not a row of numbers with decimal commas
+    fn = _write(tmp_path, "1.000,5 2.000,5 3.000,5\n" * 3)
+    with pytest.raises(CorruptFile):
+        AscReader(fn)

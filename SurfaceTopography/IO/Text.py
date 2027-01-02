@@ -91,6 +91,12 @@ MatrixReader = make_wrapped_reader(
 
 # Regex for floating-point numbers
 _float_regex = r"[-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?"
+# The same, but the decimal separator may be a comma
+_float_regex_decimal_comma = r"[-+]?[0-9]*[.,]?[0-9]+(?:[eE][-+]?[0-9]+)?"
+
+
+def to_float_decimal_comma(s):
+    return float(s.replace(",", "."))
 
 
 # Convert to string, but empty strings to None
@@ -147,6 +153,8 @@ following y-coordinate. Note that if the file has three or fewer columns, it
 will be interpreted as a topography stored in a coordinate format (the three
 columns contain the x, y and z coordinates of the same points). The smallest
 topography that can be provided in this format is therefore 4 x 1.
+
+Values separated by whitespace may be written with a decimal comma.
 
 When writing your own ASCII files, we recommend to prepend the header with a
 '#'. The following file is an example that contains 4 x 3 data points:
@@ -354,6 +362,32 @@ When writing your own ASCII files, we recommend to prepend the header with a
             (float,),
             ("wyko_wavelength",),
         ),
+        # Matrix export with a header like
+        #   X: 984 points, dX = 0,3252 mkm
+        #   Y: 984 points, dY = 0,3252 mkm
+        #   Data [mkm]:
+        # Numbers may have a decimal comma; `mkm` is micrometers.
+        (
+            re.compile(
+                r"^\s*X:\s*(?P<nb_grid_pts_x>[0-9]+)\s*points,\s*dX\s*=\s*"
+                r"(?P<xfac>" + _float_regex_decimal_comma + r")\s*(?P<xunit>\S+)"
+            ),
+            (int, to_float_decimal_comma, to_str),
+            ("nb_grid_pts_x", "xfac", "xunit"),
+        ),
+        (
+            re.compile(
+                r"^\s*Y:\s*(?P<nb_grid_pts_y>[0-9]+)\s*points,\s*dY\s*=\s*"
+                r"(?P<yfac>" + _float_regex_decimal_comma + r")\s*(?P<yunit>\S+)"
+            ),
+            (int, to_float_decimal_comma, to_str),
+            ("nb_grid_pts_y", "yfac", "yunit"),
+        ),
+        (
+            re.compile(r"^\s*Data\s*\[(?P<zunit>[^\]]+)\]\s*:?\s*$"),
+            (to_str,),
+            ("zunit",),
+        ),
         # Channel name keywords
         (
             re.compile(
@@ -373,8 +407,21 @@ When writing your own ASCII files, we recommend to prepend the header with a
             return np.nan
         return float(s)
 
+    # A number written with a decimal comma, e.g. `-0,1023` or `1,5e-3`
+    _decimal_comma_regex = re.compile(r"[-+]?[0-9]+,[0-9]+(?:[eE][-+]?[0-9]+)?")
+
     def parse_data(self, line):
-        return [self.to_float(val) for val in line.split()]
+        values = line.split()
+        if "," in line and "." not in line and len(values) > 1:
+            # Whitespace-separated values with decimal commas, as written by
+            # software running under e.g. a German or Russian locale. Values
+            # without decimals (`1` rather than `1,0`) may be mixed in.
+            if all(
+                "," not in val or self._decimal_comma_regex.fullmatch(val)
+                for val in values
+            ):
+                values = [val.replace(",", ".") for val in values]
+        return [self.to_float(val) for val in values]
 
     def parse_metadata(self, line):
         for reg, funs, keys in self._metadata_regex:
@@ -449,6 +496,9 @@ When writing your own ASCII files, we recommend to prepend the header with a
         """Normalize spelling of length units (e.g. GREEK SMALL LETTER MU)"""
         if unit is None or unit in length_units:
             return unit
+        if unit == "mkm":
+            # Transliteration of the Russian abbreviation for micrometers
+            return "µm"
         return mangle_length_unit_utf8(unit)
 
     def _process_channel(self, fobj, data, metadata):
