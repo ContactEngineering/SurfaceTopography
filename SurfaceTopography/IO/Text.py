@@ -374,6 +374,18 @@ When writing your own ASCII files, we recommend to prepend the header with a
         return float(s)
 
     def parse_data(self, line):
+        if self._metadata.get("format_flavor") == "wyko" and "\t" in line:
+            # Wyko separates values by tabs and may leave the field of a
+            # point that was not measured empty. Splitting at any whitespace
+            # would drop those fields and shift the rest of the row.
+            values = line.rstrip("\r\n").split("\t")
+            if values[-1].strip() == "":
+                # The tab that ends the line does not start another field
+                values = values[:-1]
+            return [
+                np.nan if val.strip() == "" else self.to_float(val.strip())
+                for val in values
+            ]
         return [self.to_float(val) for val in line.split()]
 
     def parse_metadata(self, line):

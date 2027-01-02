@@ -477,3 +477,37 @@ def test_maps_of_three_columns_are_still_read(tmp_path):
     fn = str(tmp_path / "small.txt")
     np.savetxt(fn, _hexagonal_points(3, 4), fmt="%.10g")
     assert AscReader(fn).channels[0].nb_grid_pts == (3, 12)
+
+
+def test_wyko_empty_fields_are_undefined_points(tmp_path):
+    # Wyko may write nothing at all for a point that was not measured; the
+    # row then has two tabs in a row (or starts with one). Every row also
+    # ends with a tab.
+    lines = [
+        "Wyko ASCII Data File Format 0\t1\t1",
+        "X Size\t4",
+        "Y Size\t3",
+        "Block Name\tType\tLength\tValue",
+        "Pixel_size\t7\t4\t0.002",
+        "RAW_DATA\t3\t48\t",
+        "1\t2\t3\t",
+        "4\t\t6\t",
+        "\t8\t9\t",
+        "10\t11\t\t",
+        "Intensity\t3\t48\t",
+        "1\t1\t1\t",
+        "1\t1\t1\t",
+        "1\t1\t1\t",
+        "1\t1\t1\t",
+    ]
+    fn = _write(tmp_path, "\n".join(lines) + "\n")
+    r = AscReader(fn)
+    t = r.topography()
+    assert t.nb_grid_pts == (3, 4)
+    assert t.has_undefined_data
+    h = np.ma.filled(t.heights(), np.nan)
+    expected = np.array(
+        [[1, 2, 3], [4, np.nan, 6], [np.nan, 8, 9], [10, 11, np.nan]], dtype=float
+    ).T
+    np.testing.assert_array_equal(np.isnan(h), np.isnan(expected))
+    np.testing.assert_allclose(h[~np.isnan(h)], expected[~np.isnan(expected)])
